@@ -274,9 +274,12 @@ public final class ShareController: ObservableObject {
     @discardableResult
     private func connect(_ id: UUID, interactive: Bool) async -> String? {
         guard connectionTasks[id] == nil, !isBeingTested(id) else { return nil }
-        let task = Task { await performConnection(id, interactive: interactive) }
+        let task = Task {
+            // Release the slot before another request can observe the completed attempt.
+            defer { connectionTasks[id] = nil }
+            return await performConnection(id, interactive: interactive)
+        }
         connectionTasks[id] = task
-        defer { connectionTasks[id] = nil }
         return await task.value
     }
 
