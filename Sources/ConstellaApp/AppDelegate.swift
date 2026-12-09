@@ -40,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didWakeNotification] {
             workspace.addObserver(self, selector: #selector(environmentChanged), name: name, object: nil)
         }
-        pathMonitor.pathUpdateHandler = { [weak self] _ in
+        pathMonitor.pathUpdateHandler = { @Sendable [weak self] _ in
             Task { @MainActor in self?.controller.refresh() }
         }
         pathMonitor.start(queue: DispatchQueue(label: "Constella.NetworkChanges"))

@@ -126,6 +126,7 @@ jobs:
           for report in "$HOME/Library/Logs/DiagnosticReports"/Constella*.{ips,crash}; do
             cp "$report" "$REPORT_DIR/"
           done
+          /usr/bin/log show --last 1m --style compact --predicate 'process == "Constella"' > "$REPORT_DIR/startup-system.log" || true
 
       - name: Archive the verified app
         if: github.event_name != 'pull_request'

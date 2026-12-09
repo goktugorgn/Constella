@@ -25,7 +25,7 @@ final class ConnectionNotifications: NSObject, ObservableObject, UNUserNotificat
     func refreshAuthorization() async {
         guard let center else { return }
         let status = await withCheckedContinuation { continuation in
-            center.getNotificationSettings { settings in
+            center.getNotificationSettings { @Sendable settings in
                 continuation.resume(returning: settings.authorizationStatus)
             }
         }
@@ -37,7 +37,7 @@ final class ConnectionNotifications: NSObject, ObservableObject, UNUserNotificat
         isRequesting = true
         defer { isRequesting = false }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            center.requestAuthorization(options: [.alert]) { _, error in
+            center.requestAuthorization(options: [.alert]) { @Sendable _, error in
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             }
         }
@@ -79,7 +79,7 @@ final class ConnectionNotifications: NSObject, ObservableObject, UNUserNotificat
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         do {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                center.add(request) { error in
+                center.add(request) { @Sendable error in
                     if let error { continuation.resume(throwing: error) } else { continuation.resume() }
                 }
             }
