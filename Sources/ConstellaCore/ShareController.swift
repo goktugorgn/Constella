@@ -7,6 +7,22 @@ public enum ShareStatus: Equatable, Sendable {
     case mounted(String), unreachable(String), failed(String)
 }
 
+public struct ShareConnectionDetails {
+    public enum AddressRole {
+        case primary, backup
+    }
+
+    public let server: String
+    public let addressRole: AddressRole?
+    public let path: String
+    public let nfsVersion: String?
+}
+
+public struct ShareConnectionAttempt {
+    public let finishedAt: Date
+    public let error: String?
+}
+
 @MainActor
 public final class ShareController: ObservableObject {
     @Published public private(set) var settings = ShareSettings()
@@ -19,12 +35,16 @@ public final class ShareController: ObservableObject {
     private let now: () -> Date
     private var storeLoaded = false
     private var volumes: [UUID: MountedShare] = [:]
+    private var mountEndpoints: [UUID: Endpoint] = [:]
+    private var connectionAttempts: [UUID: ShareConnectionAttempt] = [:]
+    private var connectionTasks: [UUID: Task<String?, Never>] = [:]
     private var operations: Set<UUID> = []
     private var uncertain: Set<UUID> = []
     private var probeRecords: [UUID: UUID] = [:]
     private var unreachable: Set<UUID> = []
-    private var kernelUnresponsive: Set<MountedShare> = []
-    private var kernelCheckRunning = false
+    private var mountInfo: [MountedShare: NFSMountInfo] = [:]
+    private var mountGeneration = UUID()
+    private var mountInfoCheckRunning = false
     private var ejectIntents: [UUID: Date] = [:]
     private var retryAfter: [UUID: Date] = [:]
     private var errors: [UUID: String] = [:]
@@ -48,10 +68,11 @@ public final class ShareController: ObservableObject {
         guard reconcile() else { throw ShareError.unknownMountState }
         var updated = settings
         let existing = updated.shares.firstIndex { $0.id == share.id }
-        if let existing {
+        let connectionChanged = existing.map { !share.connectionMatches(updated.shares[$0]) } ?? false
+        if existing != nil {
             guard !operations.contains(share.id) else { throw ShareError.busy }
             if volumes[share.id] != nil || uncertain.contains(share.id) {
-                guard share.connectionMatches(updated.shares[existing]) else { throw ShareError.connected }
+                guard !connectionChanged else { throw ShareError.connected }
             }
         }
         let endpoints = Set(share.endpoints)
@@ -65,6 +86,7 @@ public final class ShareController: ObservableObject {
             updated.shares.append(share)
         }
         try commit(updated)
+        if connectionChanged { connectionAttempts[share.id] = nil }
         errors[share.id] = nil
         retryAfter[share.id] = nil
         refresh()
@@ -79,6 +101,7 @@ public final class ShareController: ObservableObject {
         updated.paused.remove(id)
         try commit(updated)
         errors[id] = nil
+        connectionAttempts[id] = nil
         retryAfter[id] = nil
         ejectIntents[id] = nil
         busyDisconnects.remove(id)
@@ -87,6 +110,17 @@ public final class ShareController: ObservableObject {
 
     public func connect(_ id: UUID) async {
         await connect(id, interactive: true)
+    }
+
+    public func connectForFinder(_ id: UUID) async -> String? {
+        let path: String?
+        if let pending = connectionTasks[id] {
+            path = await pending.value
+        } else {
+            path = await connect(id, interactive: true)
+        }
+        guard let path, reconcile(), statuses[id] == .mounted(path) else { return nil }
+        return path
     }
 
     @discardableResult
@@ -138,7 +172,7 @@ public final class ShareController: ObservableObject {
 
     public func refresh() {
         guard reconcile() else { return }
-        refreshKernelHealth()
+        refreshMountInfo()
         let timestamp = now()
         for share in settings.shares {
             let id = share.id
@@ -156,12 +190,39 @@ public final class ShareController: ObservableObject {
     public func volumePath(for id: UUID) -> String? { volumes[id]?.path }
     public func lastError(for id: UUID) -> String? { errors[id] }
     public func canConnect(_ id: UUID) -> Bool { !uncertain.contains(id) && systemError == nil }
+    public func lastConnectionAttempt(for id: UUID) -> ShareConnectionAttempt? { connectionAttempts[id] }
 
-    private func connect(_ id: UUID, interactive: Bool) async {
-        guard !operations.contains(id), !uncertain.contains(id), reconcile(), volumes[id] == nil,
-              let share = settings.shares.first(where: { $0.id == id }) else { return }
+    public func connectionDetails(for id: UUID) -> ShareConnectionDetails? {
+        guard let volume = volumes[id], let share = settings.shares.first(where: { $0.id == id }) else { return nil }
+        let source = volume.endpoint
+        let host = (mountEndpoints[id] ?? source)?.host
+        let addressRole: ShareConnectionDetails.AddressRole?
+        switch host {
+        case share.host: addressRole = .primary
+        case share.backupHost where !share.backupHost.isEmpty: addressRole = .backup
+        default: addressRole = nil
+        }
+        return ShareConnectionDetails(server: source?.host ?? volume.source, addressRole: addressRole,
+                                      path: volume.path, nfsVersion: mountInfo[volume]?.version)
+    }
+
+    @discardableResult
+    private func connect(_ id: UUID, interactive: Bool) async -> String? {
+        guard connectionTasks[id] == nil else { return nil }
+        let task = Task { await performConnection(id, interactive: interactive) }
+        connectionTasks[id] = task
+        defer { connectionTasks[id] = nil }
+        return await task.value
+    }
+
+    private func performConnection(_ id: UUID, interactive: Bool) async -> String? {
+        guard !operations.contains(id), !uncertain.contains(id), reconcile(),
+              let share = settings.shares.first(where: { $0.id == id }) else { return nil }
+        if let volume = volumes[id] {
+            return interactive && statuses[id] == .mounted(volume.path) ? volume.path : nil
+        }
         if !interactive {
-            guard share.autoConnect && !settings.paused.contains(id) else { return }
+            guard share.autoConnect && !settings.paused.contains(id) else { return nil }
         }
         operations.insert(id)
         errors[id] = nil
@@ -191,7 +252,11 @@ public final class ShareController: ObservableObject {
                 errors[id] = error.localizedDescription
             }
         }
-        if interactive, volumes[id] != nil, settings.paused.contains(id) {
+        let connectionError = errors[id]
+        connectionAttempts[id] = .init(finishedAt: now(), error: connectionError)
+        guard connectionError == nil, let volume = volumes[id] else { return nil }
+        refreshMountInfo()
+        if interactive, settings.paused.contains(id) {
             var updated = settings
             updated.paused.remove(id)
             do {
@@ -200,6 +265,7 @@ public final class ShareController: ObservableObject {
                 errors[id] = error.localizedDescription
             }
         }
+        return volume.path
     }
 
     private func mount(_ endpoint: Endpoint, share: Share, interactive: Bool) async throws {
@@ -209,7 +275,11 @@ public final class ShareController: ObservableObject {
         if volumes[share.id] == nil, !paths.isEmpty {
             let mounts = try system.mountedShares()
             let assigned = Set(volumes.values.map(\.path))
-            volumes[share.id] = mounts.first { paths.contains($0.path) && !assigned.contains($0.path) }
+            if let volume = mounts.first(where: { paths.contains($0.path) && !assigned.contains($0.path) }) {
+                volumes[share.id] = volume
+                mountEndpoints[share.id] = endpoint
+                mountGeneration = UUID()
+            }
         }
         guard volumes[share.id] != nil else { throw MountError.noVolume }
     }
@@ -231,15 +301,20 @@ public final class ShareController: ObservableObject {
         }
     }
 
-    private func refreshKernelHealth() {
-        guard !kernelCheckRunning, !volumes.isEmpty else { return }
-        let checked = Set(volumes.values)
-        kernelCheckRunning = true
+    private func refreshMountInfo() {
+        guard !mountInfoCheckRunning, !volumes.isEmpty else { return }
+        let generation = mountGeneration
+        mountInfoCheckRunning = true
         Task {
-            let reported = await system.unresponsiveMounts()
-            kernelCheckRunning = false
+            let reported = await system.mountInfo()
+            mountInfoCheckRunning = false
+            guard generation == mountGeneration else {
+                refreshMountInfo()
+                return
+            }
             guard let reported else { return }
-            kernelUnresponsive = reported.intersection(checked).intersection(volumes.values)
+            let mounted = Set(volumes.values)
+            mountInfo = reported.filter { mounted.contains($0.key) }
             publish()
         }
     }
@@ -281,10 +356,15 @@ public final class ShareController: ObservableObject {
                 unreachable.remove(id)
                 probeRecords[id] = nil
                 busyDisconnects.remove(id)
+                mountEndpoints[id] = nil
             }
         }
+        if before != matched {
+            mountGeneration = UUID()
+            let mounted = Set(matched.values)
+            mountInfo = mountInfo.filter { mounted.contains($0.key) }
+        }
         volumes = matched
-        kernelUnresponsive.formIntersection(matched.values)
         publish()
         return true
     }
@@ -322,7 +402,7 @@ public final class ShareController: ObservableObject {
             if operations.contains(id) {
                 updated[id] = statuses[id]
             } else if let volume = volumes[id] {
-                let unresponsive = unreachable.contains(id) || kernelUnresponsive.contains(volume)
+                let unresponsive = unreachable.contains(id) || mountInfo[volume]?.isUnresponsive == true
                 updated[id] = unresponsive ? .unreachable(volume.path) : .mounted(volume.path)
             } else if let error = errors[id] {
                 updated[id] = .failed(error)

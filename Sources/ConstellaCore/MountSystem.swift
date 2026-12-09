@@ -71,7 +71,7 @@ public enum MountError: LocalizedError, Sendable {
 @MainActor
 public protocol MountSystem {
     func mountedShares() throws -> [MountedShare]
-    func unresponsiveMounts() async -> Set<MountedShare>?
+    func mountInfo() async -> [MountedShare: NFSMountInfo]?
     func mount(_ endpoint: Endpoint, version: NFSVersion, readOnly: Bool, interactive: Bool,
                localLocks: Bool) async throws -> [String]
     func unmount(_ volume: MountedShare, force: Bool) async throws
@@ -85,7 +85,7 @@ public struct MacMountSystem: MountSystem {
         try Self.snapshot()
     }
 
-    public func unresponsiveMounts() async -> Set<MountedShare>? {
+    public func mountInfo() async -> [MountedShare: NFSMountInfo]? {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 continuation.resume(returning: NFSMountHealth.read())

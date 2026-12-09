@@ -9,7 +9,9 @@ struct ShareControllerTests {
         let share = Share(name: "Media", host: "primary", backupHost: "backup", exportPath: "/export",
                           version: .v41, readOnly: true)
         let (controller, system, _) = fixture(share)
-        await controller.connect(share.id)
+        let path = await controller.connectForFinder(share.id)
+        #expect(path == "/Volumes/primary")
+        #expect(controller.connectionDetails(for: share.id)?.addressRole == .primary)
         #expect(system.attempts.map(\.endpoint.host) == ["primary"])
         #expect(system.attempts.first?.version == .v41)
         #expect(system.attempts.first?.readOnly == true)
@@ -28,12 +30,24 @@ struct ShareControllerTests {
         #expect(system.attempts.map(\.localLocks) == [true, true])
     }
 
-    @Test func backupIsUsedOnlyAfterRecognizedConnectionFailure() async {
+    @Test func backupIsUsedOnlyAfterRecognizedConnectionFailure() async throws {
         let share = makeShare()
-        let (controller, system, _) = fixture(share)
+        let clock = Clock()
+        let (controller, system, _) = fixture(share, now: { clock.date })
+        let volume = MountedShare(path: "/Volumes/backup", source: "192.0.2.1:/export")
+        system.mountSources["backup"] = volume.source
+        system.mountReport[volume] = NFSMountInfo(isUnresponsive: false, version: "3")
         system.failures["primary"] = .system(ENETUNREACH)
-        await controller.connect(share.id)
+        let path = await controller.connectForFinder(share.id)
         #expect(system.attempts.map(\.endpoint.host) == ["primary", "backup"])
+        #expect(path == volume.path)
+        #expect(controller.lastConnectionAttempt(for: share.id)?.finishedAt == clock.date)
+        #expect(controller.lastConnectionAttempt(for: share.id)?.error == nil)
+        try await waitUntil { controller.connectionDetails(for: share.id)?.nfsVersion == "3" }
+        let details = try #require(controller.connectionDetails(for: share.id))
+        #expect(details.server == "192.0.2.1")
+        #expect(details.addressRole == .backup)
+        #expect(details.path == volume.path)
         system.failures = [:]
         controller.refresh()
         await controller.connect(share.id)
@@ -46,9 +60,11 @@ struct ShareControllerTests {
         let share = makeShare()
         let (controller, system, _) = fixture(share)
         system.failures["primary"] = .system(code)
-        await controller.connect(share.id)
+        let path = await controller.connectForFinder(share.id)
+        #expect(path == nil)
         #expect(system.attempts.map(\.endpoint.host) == ["primary"])
         #expect(controller.lastError(for: share.id) != nil)
+        #expect(controller.lastConnectionAttempt(for: share.id)?.error == controller.lastError(for: share.id))
         if code == EINPROGRESS {
             await controller.connect(share.id)
             #expect(system.attempts.count == 1)
@@ -134,6 +150,7 @@ struct ShareControllerTests {
         system.unreachableHosts.insert("primary")
         controller.refresh()
         try await waitUntil { controller.statuses[share.id] == .unreachable("/Volumes/primary") }
+        #expect(await controller.connectForFinder(share.id) == nil)
         #expect(system.attempts.count == 1)
         #expect(system.unmounts.isEmpty)
         system.unreachableHosts = []
@@ -145,14 +162,15 @@ struct ShareControllerTests {
         let share = makeShare(auto: true)
         let (controller, system, _) = fixture(share)
         await controller.connect(share.id)
-        system.kernelUnresponsive = Set(system.volumes)
+        let volume = try #require(system.volumes.first)
+        system.mountReport[volume] = NFSMountInfo(isUnresponsive: true, version: "3")
         controller.refresh()
         try await waitUntil { controller.statuses[share.id] == .unreachable("/Volumes/primary") }
         #expect(system.unreachableHosts.isEmpty)
         #expect(system.attempts.count == 1)
         #expect(system.unmounts.isEmpty)
 
-        system.kernelUnresponsive = []
+        system.mountReport = [:]
         controller.refresh()
         try await waitUntil { controller.statuses[share.id] == .mounted("/Volumes/primary") }
     }
@@ -163,6 +181,60 @@ struct ShareControllerTests {
         controller.refresh()
         await Task.yield()
         #expect(system.attempts.isEmpty)
+    }
+
+    @Test func finderShortcutRequiresAVolumeInTheMountTable() async {
+        let share = makeShare()
+        let (controller, system, _) = fixture(share)
+        system.missingMountHosts.insert("primary")
+
+        #expect(await controller.connectForFinder(share.id) == nil)
+        #expect(controller.connectionDetails(for: share.id) == nil)
+        #expect(controller.lastConnectionAttempt(for: share.id)?.error == MountError.noVolume.localizedDescription)
+        #expect(system.attempts.map(\.endpoint.host) == ["primary"])
+    }
+
+    @Test func ignoresAnOldMountReportWhenTheSamePathRemounts() async throws {
+        let share = makeShare()
+        let (controller, system, _) = fixture(share)
+        system.delayMountReport = true
+        defer {
+            system.delayMountReport = false
+            system.completeMountReport(nil)
+        }
+        await controller.connect(share.id)
+        let volume = try #require(system.volumes.first)
+        try await waitUntil { system.pendingMountReport != nil }
+
+        await controller.disconnect(share.id)
+        #expect(controller.connectionDetails(for: share.id) == nil)
+        await controller.connect(share.id)
+        #expect(system.volumes == [volume])
+        system.completeMountReport([volume: NFSMountInfo(isUnresponsive: true, version: "3")])
+
+        try await waitUntil { system.pendingMountReport != nil }
+        #expect(controller.statuses[share.id] == .mounted(volume.path))
+        #expect(controller.connectionDetails(for: share.id)?.nfsVersion == nil)
+        system.completeMountReport([volume: NFSMountInfo(isUnresponsive: false, version: "4.0")])
+        try await waitUntil { controller.connectionDetails(for: share.id)?.nfsVersion == "4.0" }
+    }
+
+    @Test func lastConnectionAttemptIsScopedToTheSessionAndConnectionSettings() async throws {
+        var share = makeShare()
+        let (controller, system, store) = fixture(share)
+        system.failures["primary"] = .system(EACCES)
+        await controller.connect(share.id)
+        #expect(controller.lastConnectionAttempt(for: share.id)?.error != nil)
+
+        let restarted = ShareController(store: store, system: system)
+        #expect(restarted.lastConnectionAttempt(for: share.id) == nil)
+        share.name = "Renamed"
+        try controller.save(share)
+        #expect(controller.lastConnectionAttempt(for: share.id)?.error != nil)
+
+        share.host = "new-primary"
+        try controller.save(share)
+        #expect(controller.lastConnectionAttempt(for: share.id) == nil)
     }
 
     @Test func automaticRetryIsThrottledAfterFailure() async throws {
@@ -187,16 +259,18 @@ struct ShareControllerTests {
         let other = Share(name: "Office", host: "other", exportPath: "/shared")
         let (controller, system, _) = fixture(share, other)
         system.delayedHosts.insert("primary")
-        let first = Task { await controller.connect(share.id) }
+        controller.refresh()
         try await waitUntil { system.pending["primary"] != nil }
+        let finder = Task { await controller.connectForFinder(share.id) }
         controller.refresh()
         await controller.connect(share.id)
         await controller.disconnect(share.id)
         await controller.connect(other.id)
         #expect(system.attempts.map(\.endpoint.host) == ["primary", "other"])
+        #expect(system.attempts.first?.interactive == false)
         #expect(controller.volumePath(for: other.id) == "/Volumes/other")
         system.pending.removeValue(forKey: "primary")?.resume()
-        await first.value
+        #expect(await finder.value == "/Volumes/primary")
         #expect(controller.volumePath(for: share.id) == "/Volumes/primary")
         #expect(system.unmounts.isEmpty)
     }
@@ -251,8 +325,11 @@ struct ShareControllerTests {
         let system = SystemDouble()
         system.volumes = [.init(path: "/Volumes/Existing", source: "nfs://backup/export")]
         let controller = ShareController(store: MemoryStore([share]), system: system)
-        await controller.connect(share.id)
+        let path = await controller.connectForFinder(share.id)
+        #expect(path == "/Volumes/Existing")
         #expect(controller.volumePath(for: share.id) == "/Volumes/Existing")
+        #expect(controller.connectionDetails(for: share.id)?.addressRole == .backup)
+        #expect(controller.lastConnectionAttempt(for: share.id) == nil)
         #expect(system.attempts.isEmpty)
     }
 
@@ -336,13 +413,28 @@ private final class SystemDouble: MountSystem {
     var unmountForces: [Bool] = []
     var failures: [String: MountError] = [:]
     var unreachableHosts: Set<String> = []
-    var kernelUnresponsive: Set<MountedShare> = []
+    var mountReport: [MountedShare: NFSMountInfo] = [:]
+    var delayMountReport = false
+    var pendingMountReport: CheckedContinuation<[MountedShare: NFSMountInfo]?, Never>?
+    var mountSources: [String: String] = [:]
+    var missingMountHosts: Set<String> = []
     var delayedHosts: Set<String> = []
     var pending: [String: CheckedContinuation<Void, Never>] = [:]
     var unmountFailure: MountError?
 
     func mountedShares() -> [MountedShare] { volumes }
-    func unresponsiveMounts() async -> Set<MountedShare>? { kernelUnresponsive }
+    func mountInfo() async -> [MountedShare: NFSMountInfo]? {
+        if delayMountReport {
+            return await withCheckedContinuation { pendingMountReport = $0 }
+        }
+        return mountReport
+    }
+
+    func completeMountReport(_ report: [MountedShare: NFSMountInfo]?) {
+        let pending = pendingMountReport
+        pendingMountReport = nil
+        pending?.resume(returning: report)
+    }
 
     func mount(_ endpoint: Endpoint, version: NFSVersion, readOnly: Bool, interactive: Bool,
                localLocks: Bool) async throws -> [String] {
@@ -353,7 +445,9 @@ private final class SystemDouble: MountSystem {
         }
         if let failure = failures[endpoint.host] { throw failure }
         let path = "/Volumes/\(endpoint.host)"
-        volumes.append(.init(path: path, source: "\(endpoint.host):\(endpoint.path)"))
+        if missingMountHosts.contains(endpoint.host) { return [path] }
+        let source = mountSources[endpoint.host] ?? "\(endpoint.host):\(endpoint.path)"
+        volumes.append(.init(path: path, source: source))
         return [path]
     }
 

@@ -18,10 +18,12 @@ The build script renders the checked-in `constella.svg`, creates a local applica
 
 1. Open the Constella menu and choose **Settings…**.
 2. Add a share, enter a hostname or IP and an absolute export path, and save it. The server address field accepts a host, for example `nas.example.net`. The path might be `/exports/media` on Linux or `/volume1/media` on a Synology server, depending on the actual export configuration and NFS version.
-3. Choose **Connect** from the share's menu. **Open in Finder** opens the mounted volume. Enable **Connected servers** in Finder’s sidebar settings to show browsable network volumes under **Locations**.
+3. Choose **Connect** from the share's menu, or use **Connect and Open in Finder** to open the volume as soon as it mounts. **Open in Finder** is available for a connected share. Enable **Connected servers** in Finder’s sidebar settings to show browsable network volumes under **Locations**.
 4. Enable **Connect automatically** for shares you want Constella to keep available. A deliberate eject pauses automatic mounting until you manually connect the share again.
 
 Automatic protocol selection asks macOS to try NFS 4.1 through 3. Choose a single version if your server expects a different export path for v3 and v4. A backup address should reach the same export. Constella attempts it when the primary is unreachable and the share is unmounted.
+
+**Connection Details** shows the mounted server, whether the primary or backup address was used when it can be identified, the local mount path, and the NFS version reported by macOS. It also shows the time and result of the latest connection attempt made by Constella in the current session.
 
 **Local file locking** is available when a share uses **NFS 3**. Use it when the server’s NFS lock requests time out over a routed or VPN connection. Locks then apply on this Mac only. Use server locking when multiple computers rely on shared locks while editing the same files.
 
@@ -35,7 +37,7 @@ When macOS reports that a share is busy, close its Finder windows and open files
 
 See [AGENTS.md](AGENTS.md) for the code map, development workflow, and verification expectations. The optional local Obsidian workspace uses `proje/` in the working directory.
 
-The macOS CI workflow builds and signs the bundle locally and runs the automated suite. Live Finder and NAS checks use a real macOS session and a suitable test export.
+The macOS CI workflow runs the automated suite, builds the signed bundle, and runs `./Scripts/verify-bundle.sh` to check the signature and all ten app icon variants. You can run the same verification locally after building. Live Finder and NAS checks use a real macOS session and a suitable test export.
 
 To run the native mount test, provide a disposable export that is currently unmounted. The test connects read-only and then disconnects the volume it mounted.
 

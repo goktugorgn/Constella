@@ -16,4 +16,4 @@ jobs:
       - run: swift --version
       - run: ./Scripts/test.sh --jobs 2
       - run: ./Scripts/bundle.sh --jobs 2
-      - run: codesign --verify --strict dist/Constella.app
+      - run: ./Scripts/verify-bundle.sh

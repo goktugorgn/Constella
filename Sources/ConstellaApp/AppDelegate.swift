@@ -100,8 +100,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 actions.addItem(disabledItem(label(for: status)))
             case .disconnected, .paused, .failed:
                 let connect = item("Connect", #selector(connect(_:)), id: share.id)
-                connect.isEnabled = controller.canConnect(share.id)
+                let connectAndOpen = item("Connect and Open in Finder", #selector(connectAndOpenInFinder(_:)), id: share.id)
+                let canConnect = controller.canConnect(share.id)
+                connect.isEnabled = canConnect
+                connectAndOpen.isEnabled = canConnect
                 actions.addItem(connect)
+                actions.addItem(connectAndOpen)
+            }
+            if let details = connectionDetailsItem(for: share.id) {
+                actions.addItem(.separator())
+                actions.addItem(details)
             }
             if let error = controller.lastError(for: share.id) {
                 let message = disabledItem(error)
@@ -122,6 +130,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(item("Settings…", #selector(showSettings), key: ","))
         menu.addItem(item("Quit Constella", #selector(quit), key: "q"))
+    }
+
+    private func connectionDetailsItem(for id: UUID) -> NSMenuItem? {
+        let details = controller.connectionDetails(for: id)
+        let attempt = controller.lastConnectionAttempt(for: id)
+        guard details != nil || attempt != nil else { return nil }
+
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+        if let details {
+            let address: String
+            switch details.addressRole {
+            case .primary: address = "\(details.server) (Primary)"
+            case .backup: address = "\(details.server) (Backup)"
+            case nil: address = details.server
+            }
+            submenu.addItem(disabledItem("Server: \(address)"))
+            submenu.addItem(disabledItem("Mount path: \(details.path)"))
+            submenu.addItem(disabledItem("NFS version: \(details.nfsVersion ?? "Unavailable")"))
+        }
+        if let attempt {
+            let date = attempt.finishedAt.formatted(date: .abbreviated, time: .standard)
+            let result = attempt.error == nil ? "Connected" : "Failed"
+            let row = disabledItem("Last connection attempt: \(date) — \(result)")
+            row.toolTip = attempt.error
+            submenu.addItem(row)
+        }
+        let item = NSMenuItem(title: "Connection Details", action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        return item
     }
 
     private func label(for status: ShareStatus) -> String {
@@ -152,6 +190,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func connect(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID else { return }
         Task { await controller.connect(id) }
+    }
+
+    @objc private func connectAndOpenInFinder(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        Task {
+            guard let path = await controller.connectForFinder(id) else { return }
+            openInFinder(at: path)
+        }
     }
 
     @objc private func disconnect(_ sender: NSMenuItem) {
@@ -192,7 +238,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openInFinder(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID, let path = controller.volumePath(for: id) else { return }
-        NSWorkspace.shared.open(URL(filePath: path, directoryHint: .isDirectory))
+        openInFinder(at: path)
+    }
+
+    private func openInFinder(at path: String) {
+        guard !NSWorkspace.shared.open(URL(filePath: path, directoryHint: .isDirectory)) else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Couldn’t open the share in Finder"
+        alert.informativeText = path
+        NSApp.activate()
+        alert.runModal()
     }
 
     @objc private func showSettings() {
