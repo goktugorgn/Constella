@@ -96,11 +96,11 @@ Elle ayırma sessizdir. Tekrarlayan otomatik denemelerde ilk hata bildirilir. Bi
 
 ### GitHub Actions
 
-`main` dalına gönderim, pull request ve **Run workflow** ile başlatılan koşular macOS 15’te Apple Silicon ve Intel, macOS 26’da Apple Silicon üzerinde testleri ve üretim derlemesini çalıştırır. Her ortamda paket imzası, Info.plist, ikili dosyanın mimarisi ve minimum macOS hedefi, on ikon varyantı ve uygulamanın başlatılması kontrol edilir. `main` ve elle başlatılan koşular ayrıca Thread Sanitizer ile veri yarışlarını arar.
+`main` dalına gönderim, pull request ve **Run workflow** ile başlatılan koşular macOS 15’te Apple Silicon ve Intel üzerinde testleri ve üretim derlemesini çalıştırır. **Run workflow** ekranında macOS 26 Apple Silicon kontrolünü ayrıca seçebilirsin. Her ortamda paket imzası, Info.plist, ikili dosyanın mimarisi ve minimum macOS hedefi, on ikon varyantı ve uygulamanın başlatılması kontrol edilir. `main` ve elle başlatılan koşular ayrıca Thread Sanitizer ile veri yarışlarını arar.
 
-Koşunun **Summary** sayfasında işlerin sonucu ve macOS 26 kaynak kapsamı görünür. **Artifacts** bölümünden test raporlarını, derleme günlüklerini ve `main` veya elle başlatılan koşulardan ad hoc imzalı deneme paketini indirebilirsin. Dosyalar yedi gün saklanır. [macOS CI koşuları](https://github.com/goktugorgn/Constella/actions/workflows/ci.yml)
+Koşunun **Summary** sayfasında işlerin sonucu ve Apple Silicon kaynak kapsamı görünür. **Artifacts** bölümünden test raporlarını, derleme günlüklerini ve `main` veya elle başlatılan koşulardan ad hoc imzalı deneme paketini indirebilirsin. Dosyalar yedi gün saklanır. [macOS CI koşuları](https://github.com/goktugorgn/Constella/actions/workflows/ci.yml)
 
-Otomatik NFS bütünleşme testi yalnızca yerel Mac üzerindeki başarısız bağlantının temizlenmesini denetler. Gerçek bir NAS’a bağlanma testi aşağıdaki ortam değişkenleriyle etkinleşir. En eski derleme hedefi macOS 14. Mevcut runner’lar uygulamayı macOS 15 ve 26 üzerinde başlatır.
+Otomatik NFS bütünleşme testi yalnızca yerel Mac üzerindeki başarısız bağlantının temizlenmesini denetler. Gerçek bir NAS’a bağlanma testi aşağıdaki ortam değişkenleriyle etkinleşir. En eski derleme hedefi macOS 14. Otomatik açılış kontrolü macOS 15 üzerinde çalışır.
 
 <details>
 <summary>Canlı NFS testi çalıştır</summary>

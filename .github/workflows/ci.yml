@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      include_macos_26:
+        description: Also test on macOS 26 Apple Silicon
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,24 +24,17 @@ defaults:
 
 jobs:
   verify:
-    name: ${{ matrix.runner }} · ${{ matrix.arch }}
+    name: ${{ matrix.runner }} · ${{ matrix.runner == 'macos-15-intel' && 'x86_64' || 'arm64' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
-          - runner: macos-26
-            arch: arm64
-            coverage: true
+        runner: ${{ fromJSON(inputs.include_macos_26 && '["macos-15","macos-15-intel","macos-26"]' || '["macos-15","macos-15-intel"]') }}
+    env:
+      EXPECTED_ARCH: ${{ matrix.runner == 'macos-15-intel' && 'x86_64' || 'arm64' }}
     steps:
       - name: Record runner and toolchain
-        env:
-          EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
           REPORT_DIR="$RUNNER_TEMP/constella-ci"
           mkdir -p "$REPORT_DIR"
@@ -56,7 +54,7 @@ jobs:
       - name: Run Swift tests
         id: tests
         env:
-          RUN_COVERAGE: ${{ matrix.coverage == true }}
+          RUN_COVERAGE: ${{ matrix.runner == 'macos-15' }}
         run: |
           options=(--jobs 2 --disable-xctest --xunit-output "$REPORT_DIR/tests.xml")
           if [[ "$RUN_COVERAGE" == true ]]; then
@@ -65,7 +63,7 @@ jobs:
           ./Scripts/test.sh "${options[@]}" 2>&1 | tee "$REPORT_DIR/tests.log"
 
       - name: Report production line coverage
-        if: matrix.coverage
+        if: matrix.runner == 'macos-15'
         run: |
           coverage=$(swift test --show-codecov-path)
           cp "$coverage" "$REPORT_DIR/coverage.json"
@@ -77,8 +75,6 @@ jobs:
 
       - name: Verify app signature, metadata, architecture and icons
         id: verify
-        env:
-          EXPECTED_ARCH: ${{ matrix.arch }}
         run: ./Scripts/verify-bundle.sh dist/Constella.app "$EXPECTED_ARCH" 2>&1 | tee "$REPORT_DIR/package.log"
 
       - name: Smoke-test launch through Launch Services
@@ -177,14 +173,14 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: constella-${{ matrix.runner }}-${{ matrix.arch }}
+          name: constella-${{ matrix.runner }}-${{ env.EXPECTED_ARCH }}
           path: ${{ runner.temp }}/constella-ci
           retention-days: 7
 
   thread-sanitizer:
-    name: Thread Sanitizer · macos-26
+    name: Thread Sanitizer · macos-15
     if: github.event_name != 'pull_request'
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
