@@ -66,7 +66,7 @@ Geçici ağ kesintisinde mevcut bağlantı açık kalır. Finder’daki dosya i�
 ./Scripts/test.sh --jobs 2
 ```
 
-GitHub Actions, macOS 15’te Apple Silicon ve Intel için test, derleme, açılış ve paket denetimlerini çalıştırır. `main` ve manuel koşular Thread Sanitizer’ı da çalıştırır. Test raporları ve ad hoc imzalı deneme paketleri **Artifacts** bölümünde bulunur. [macOS CI](https://github.com/goktugorgn/Constella/actions/workflows/ci.yml)
+Yerel geliştirme ve doğrulama ortamı macOS 27.2.1’dir. GitHub Actions varsayılan olarak macOS 15’te Apple Silicon ve Intel için test, derleme, açılış ve paket denetimlerini çalıştırır. macOS 26 Apple Silicon kontrolü **Run workflow** üzerinden seçilebilir. `main` ve manuel koşularda Thread Sanitizer da çalışır. Test raporları ve ad hoc imzalı deneme paketleri **Artifacts** bölümünde bulunur. [macOS CI](https://github.com/goktugorgn/Constella/actions/workflows/ci.yml)
 
 <details>
 <summary>Canlı NFS testi</summary>
