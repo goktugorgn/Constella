@@ -29,7 +29,7 @@ executable_name=$(plutil -extract CFBundleExecutable raw "$plist")
 [[ "$executable_name" == Constella ]] || fail 'Unexpected bundle executable.'
 executable="$bundle/Contents/MacOS/$executable_name"
 [[ -x "$executable" ]] || fail 'Missing or non-executable Mach-O file.'
-xcrun lipo -verify_arch "$architecture" "$executable" || fail "Missing Mach-O slice for $architecture."
+xcrun lipo "$executable" -verify_arch "$architecture" || fail "Missing Mach-O slice for $architecture."
 
 minimum=$(plutil -extract LSMinimumSystemVersion raw "$plist")
 if ! xcrun vtool -show-build "$executable" | awk -v expected="$minimum" '
