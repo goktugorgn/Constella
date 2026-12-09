@@ -81,7 +81,7 @@ jobs:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: ./Scripts/verify-bundle.sh dist/Constella.app "$EXPECTED_ARCH" 2>&1 | tee "$REPORT_DIR/package.log"
 
-      - name: Smoke-test the signed executable
+      - name: Smoke-test launch through Launch Services
         id: launch
         run: |
           settings="$HOME/Library/Application Support/Constella/Shares.json"
@@ -89,19 +89,43 @@ jobs:
             echo "The startup check requires a fresh account with no saved shares."
             exit 1
           fi
-          dist/Constella.app/Contents/MacOS/Constella > "$REPORT_DIR/startup.log" 2>&1 &
-          app_pid=$!
+          app="$PWD/dist/Constella.app"
+          executable="$app/Contents/MacOS/Constella"
+          open -n -g "$app" 2>&1 | tee "$REPORT_DIR/startup.log"
+          app_pid=
+          for attempt in {1..10}; do
+            app_pid=$(ps -axww -o pid= -o command= | awk -v path="$executable" '
+              {
+                pid = $1
+                sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "")
+                if ($0 == path || index($0, path " -psn_") == 1) print pid
+              }')
+            if [[ "$app_pid" =~ ^[0-9]+$ ]]; then
+              break
+            fi
+            sleep 0.5
+          done
+          if [[ ! "$app_pid" =~ ^[0-9]+$ ]]; then
+            echo "Launch Services did not leave a running Constella process." | tee -a "$REPORT_DIR/startup.log"
+            exit 1
+          fi
           trap 'kill "$app_pid" 2>/dev/null || true' EXIT
           sleep 3
           if ! kill -0 "$app_pid" 2>/dev/null; then
-            cat "$REPORT_DIR/startup.log"
-            echo "Constella exited during startup."
+            echo "Constella exited during startup." | tee -a "$REPORT_DIR/startup.log"
             exit 1
           fi
           kill "$app_pid"
-          wait "$app_pid" || [[ "$?" == 143 ]]
           trap - EXIT
           echo "Constella stayed running during the startup check." | tee -a "$REPORT_DIR/startup.log"
+
+      - name: Capture launch crash reports
+        if: failure() && steps.launch.outcome == 'failure'
+        run: |
+          shopt -s nullglob
+          for report in "$HOME/Library/Logs/DiagnosticReports"/Constella*.{ips,crash}; do
+            cp "$report" "$REPORT_DIR/"
+          done
 
       - name: Archive the verified app
         if: github.event_name != 'pull_request'
