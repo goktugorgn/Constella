@@ -17,47 +17,56 @@
   <a href="https://github.com/goktugorgn/Constella/actions/workflows/ci.yml"><img src="https://github.com/goktugorgn/Constella/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="macOS CI durumu"></a>
 </p>
 
-## Kurulum
+## Kaynak koddan derleme
 
-macOS 14 veya üzeri, Swift 6 ve macOS SDK’sı gerekir.
+Constella’nın minimum çalışma sürümü macOS 14’tür. Derleme için Swift 6 ve macOS SDK’sı gerekir. Xcode veya Command Line Tools kullanılabilir. Etkin araç zincirini `swift --version` ve `xcode-select -p` ile kontrol edebilirsiniz.
 
 ```sh
 git clone https://github.com/goktugorgn/Constella.git
 cd Constella
 ./Scripts/bundle.sh --jobs 2
+./Scripts/verify-bundle.sh
 open dist/Constella.app
 ```
 
-İlk bağlantıda macOS yerel ağ izni isteyebilir. **Launch at login**, Constella’yı oturum açıldığında başlatır.
+`bundle.sh`, SwiftPM ile Release derlemesi alır, simgeyi üretir ve `dist/Constella.app` paketini ad hoc imzalar. `verify-bundle.sh` paket imzasını, ikili dosyanın mimarisini, minimum macOS hedefini ve uygulama simgesini denetler.
+
+Günlük kullanım için `Constella.app` paketini **Uygulamalar** klasörüne taşıyabilirsiniz. **Launch at login** seçeneği Constella’yı oturum açıldığında başlatır.
 
 ## Kullanım
 
-Paylaşım eklemek için **Settings… → +** menüsünü açın. **Server** alanına sunucu adı veya IP adresini, **Export path** alanına sunucudaki mutlak paylaşım yolunu girin (ör. `/volume1/media`). Kaydettikten sonra **Connect and Open in Finder** ile paylaşımı bağlayıp açın. Finder kenar çubuğunda görünmesi için **Bağlı sunucular** seçeneği açık olmalıdır.
+1. Constella menüsünden **Settings…** penceresini açıp **+** düğmesine basın. **Server** alanına sunucu adını veya IP adresini, **Export path** alanına sunucudaki mutlak NFS yolunu girin (ör. `/volume1/media`).
+2. **Test Connection** ile formdaki ayarları kaydetmeden sınayın. Geçici bağlantı salt okunurdur. Sonuç penceresi denenen sunucuyu, başarılı bağlantıda NFS sürümünü ve varsa TCP/UDP bilgisini, hata durumunda ise hata mesajını gösterir.
+3. **Save Share** ile kaydedin. Menü çubuğundaki paylaşım menüsünde **Connect and Open in Finder** ile bağlantıyı açın.
 
-**Test Connection**, formdaki ayarları kaydetmeden geçici ve salt okunur bir bağlantıyla sınar. Sonuçta denenen sunucu, macOS’un bildirdiği NFS sürümü ve varsa TCP/UDP bilgisi görünür. **Connection Details**, bağlı birimin yerel yolunu ve son bağlantı denemesini gösterir.
+Bağlı bir paylaşıma **Open in Finder** ile dönebilir, **Disconnect** ile bağlantıyı kesebilirsiniz. **Connection Details**, kullanılan sunucuyu, yerel bağlama yolunu, NFS sürümünü ve son bağlantı denemesini gösterir.
 
 ### Bağlantı seçenekleri
 
 - **Automatic** seçildiğinde macOS, NFS 4.1’den 3’e kadar desteklenen sürümleri dener. Sürüm elle de seçilebilir. **Read-only** paylaşımı salt okunur bağlar.
 - **Local file locking**, NFS 3’te dosya kilitlerini bu Mac ile sınırlar. İstemciler arası ortak kilitler için sunucu kilitlemesi kullanılır.
 - **Backup server**, birincil adres erişilemediğinde ve paylaşım bağlı olmadığında denenir.
-- Elle ayırma, paylaşım yeniden elle bağlanana kadar otomatik bağlantıyı durdurur.
+- **Connect automatically**, uygulama açıldığında, ağ değiştiğinde ve Mac uykudan uyandığında bağlantıyı kontrol eder. Constella’dan veya Finder’dan elle ayırma, paylaşım yeniden elle bağlanana kadar otomatik bağlantıyı durdurur.
 
-Kesinti sırasında mevcut bağlantı açık kalır. Birim meşgulse açık dosyaları ve Finder pencerelerini kapatıp **Disconnect** komutunu tekrar deneyin. **Force Disconnect…** bekleyen yazma işlemlerinin kaybına yol açabilir.
+### Bağlantı sorunları
+
+- **Erişim reddedildiğinde** NFS paylaşım yolunu ve sunucunun Mac’in kullandığı istemci IP’sine izin verdiğini kontrol edin. İlk bağlantıda macOS yerel ağ izni isteyebilir.
+- **Finder kenar çubuğunda paylaşım görünmüyorsa** Finder ayarlarından **Bağlı sunucular** seçeneğini açın.
+- **Birim meşgulse** açık dosyaları ve Finder pencerelerini kapatıp **Disconnect** komutunu tekrar deneyin. **Force Disconnect…** bekleyen yazma işlemlerinin kaybına yol açabilir.
+
+Geçici ağ kesintisinde mevcut bağlantı açık kalır. Finder’daki dosya işlemleri sunucu yeniden yanıt verene kadar bekleyebilir.
 
 ## Bildirimler
 
-`Constella.app` paketini **Uygulamalar** klasöründen açın ve **Settings… → Enable Connection Notifications** ile bildirim izni verin. Bağlantılar, kesintiler, toparlanma ve bağlantı hataları macOS Bildirim Merkezi’nde görünür.
+`Constella.app` paketini **Uygulamalar** klasöründen açın ve **Settings… → Enable Connection Notifications** ile izin verin. Bağlantı, kesinti, toparlanma ve hata bildirimleri macOS Bildirim Merkezi’nde görünür. Bildirim tercihleri **Sistem Ayarları → Bildirimler → Constella** altında yer alır.
 
 ## Geliştirme
 
 ```sh
 ./Scripts/test.sh --jobs 2
-./Scripts/bundle.sh --jobs 2
-./Scripts/verify-bundle.sh
 ```
 
-CI, macOS 15’te Apple Silicon ve Intel için test, derleme, açılış ve paket denetimlerini çalıştırır. Test raporları ve ad hoc imzalı deneme paketleri koşu sayfasında yer alır. [GitHub Actions](https://github.com/goktugorgn/Constella/actions/workflows/ci.yml)
+GitHub Actions, macOS 15’te Apple Silicon ve Intel için test, derleme, açılış ve paket denetimlerini çalıştırır. `main` ve manuel koşular Thread Sanitizer’ı da çalıştırır. Test raporları ve ad hoc imzalı deneme paketleri **Artifacts** bölümünde bulunur. [macOS CI](https://github.com/goktugorgn/Constella/actions/workflows/ci.yml)
 
 <details>
 <summary>Canlı NFS testi</summary>
