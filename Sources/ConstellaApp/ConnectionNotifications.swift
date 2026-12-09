@@ -36,7 +36,11 @@ final class ConnectionNotifications: NSObject, ObservableObject, UNUserNotificat
         guard let center, !isRequesting else { return }
         isRequesting = true
         defer { isRequesting = false }
-        _ = try await center.requestAuthorization(options: [.alert])
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            center.requestAuthorization(options: [.alert]) { _, error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            }
+        }
         await refreshAuthorization()
     }
 
@@ -74,7 +78,11 @@ final class ConnectionNotifications: NSObject, ObservableObject, UNUserNotificat
         }
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         do {
-            try await center.add(request)
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                center.add(request) { error in
+                    if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+                }
+            }
         } catch {
             logger.error("Could not post notification: \(error.localizedDescription, privacy: .private)")
         }

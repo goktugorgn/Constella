@@ -157,7 +157,7 @@ struct SettingsView: View {
         HStack {
             Toggle("Launch at login", isOn: Binding(
                 get: { state.loginStatus == .enabled || state.loginStatus == .requiresApproval },
-                set: setLaunchAtLogin
+                set: { setLaunchAtLogin($0) }
             ))
             if state.loginStatus == .requiresApproval {
                 Button("Open Login Items Settings") { SMAppService.openSystemSettingsLoginItems() }
