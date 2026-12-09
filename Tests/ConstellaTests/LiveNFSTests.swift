@@ -26,6 +26,18 @@ struct LiveNFSTests {
         let mounted = try #require(system.mountedShares().first {
             !before.contains($0) && (returned.contains($0.path) || $0.endpoint == endpoint)
         })
+        let testMountsBefore = try MacMountSystem.snapshot().filter { $0.path.hasPrefix(MacMountSystem.testMountPrefix) }
+        do {
+            let details = try await system.testMount(endpoint, version: share.version, localLocks: share.usesLocalLocks)
+            #expect(details?.isUnresponsive == false)
+            #expect(details?.version != nil)
+            #expect(try system.mountedShares().contains(mounted))
+            let testMountsAfter = try MacMountSystem.snapshot().filter { $0.path.hasPrefix(MacMountSystem.testMountPrefix) }
+            #expect(Set(testMountsAfter) == Set(testMountsBefore))
+        } catch {
+            try await system.unmount(mounted)
+            throw error
+        }
         try await system.unmount(mounted)
         #expect(try !system.mountedShares().contains(mounted))
     }

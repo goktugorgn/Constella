@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ConstellaCore
 import Network
 import SwiftUI
@@ -6,13 +7,18 @@ import SwiftUI
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let controller = ShareController(store: JSONShareStore.applicationSupport, system: MacMountSystem())
+    private let notifications = ConnectionNotifications()
     private let pathMonitor = NWPathMonitor()
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let menu = NSMenu()
     private var timer: Timer?
     private var settingsWindow: NSWindow?
+    private var notificationSubscription: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.mainMenu = Self.makeMainMenu()
+        notificationSubscription = controller.connectionEvents.sink { [weak self] in self?.notifications.post($0) }
+        Task { await notifications.refreshAuthorization() }
         if let image = NSImage(systemSymbolName: "externaldrive.connected.to.line.below",
                                accessibilityDescription: "Constella") {
             image.isTemplate = true
@@ -44,7 +50,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.refresh()
     }
 
+    static func makeMainMenu() -> NSMenu {
+        let mainMenu = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Quit Constella", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        mainMenu.addItem(appItem)
+
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
+        return mainMenu
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        notificationSubscription?.cancel()
         timer?.invalidate()
         pathMonitor.cancel()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
@@ -252,8 +278,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func showSettings() {
+        Task { await notifications.refreshAuthorization() }
         if settingsWindow == nil {
-            let content = NSHostingController(rootView: SettingsView(controller: controller))
+            let content = NSHostingController(rootView: SettingsView(controller: controller, notifications: notifications))
             let window = NSWindow(contentViewController: content)
             window.title = "Constella Settings"
             window.isReleasedWhenClosed = false

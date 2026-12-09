@@ -27,7 +27,7 @@ struct NFSMountHealthTests {
         let result = try #require(NFSMountHealth.decode(Data(report.utf8)))
         #expect(result == [
             MountedShare(path: "/Volumes/My Archive", source: "nas:/archive"):
-                NFSMountInfo(isUnresponsive: true, version: "4.1"),
+                NFSMountInfo(isUnresponsive: true, version: "4.1", transport: "TCP"),
             MountedShare(path: "/Volumes/Old", source: "nas:/old"):
                 NFSMountInfo(isUnresponsive: true, version: "3"),
             MountedShare(path: "/Volumes/Backup", source: "nas:/backup"):
@@ -55,6 +55,7 @@ struct NFSMountHealthTests {
         """
         let volume = MountedShare(path: "/Volumes/Media", source: "nas:/export")
         let result = try #require(NFSMountHealth.decode(Data(report.utf8)))
-        #expect(result[volume] == NFSMountInfo(isUnresponsive: true))
+        #expect(result[volume]?.isUnresponsive == true)
+        #expect(result[volume]?.version == nil)
     }
 }

@@ -3,7 +3,9 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 
-void ConstellaMountNFS(CFURLRef _Nonnull url, bool readOnly, bool manualRequest,
+void ConstellaMountNFS(CFURLRef _Nonnull url, CFURLRef _Nullable mountPoint,
+                      bool readOnly, bool manualRequest,
+                      void (^ _Nullable lateCompletion)(void),
                       void (^ _Nonnull completion)(int status, CFArrayRef _Nullable paths));
 
 #endif

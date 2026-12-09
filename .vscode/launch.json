@@ -1,0 +1,24 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder}",
+            "name": "Debug Constella",
+            "target": "Constella",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug Constella"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder}",
+            "name": "Release Constella",
+            "target": "Constella",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release Constella"
+        }
+    ]
+}

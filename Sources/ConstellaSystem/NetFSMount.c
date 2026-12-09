@@ -5,9 +5,13 @@
 #include <errno.h>
 #include <sys/mount.h>
 
-void ConstellaMountNFS(CFURLRef url, bool readOnly, bool manualRequest,
+void ConstellaMountNFS(CFURLRef url, CFURLRef mountPoint, bool readOnly, bool manualRequest,
+                      void (^lateCompletion)(void),
                       void (^completion)(int, CFArrayRef)) {
     CFRetain(url);
+    if (mountPoint != NULL) {
+        CFRetain(mountPoint);
+    }
     dispatch_queue_t queue = dispatch_queue_create("Constella.NetFS", DISPATCH_QUEUE_SERIAL);
     dispatch_async(queue, ^{
         CFMutableDictionaryRef openOptions = CFDictionaryCreateMutable(
@@ -18,22 +22,31 @@ void ConstellaMountNFS(CFURLRef url, bool readOnly, bool manualRequest,
         CFDictionarySetValue(mountOptions, kNAUIOptionKey, kNAUIOptionNoUI);
         CFDictionarySetValue(mountOptions, kNetFSSoftMountKey, kCFBooleanFalse);
         int flags = MNT_NOSUID | MNT_NODEV | (readOnly ? MNT_RDONLY : 0);
+        if (mountPoint != NULL) {
+            CFDictionarySetValue(mountOptions, kNetFSMountAtMountDirKey, kCFBooleanTrue);
+            flags |= MNT_DONTBROWSE;
+        }
         CFNumberRef mountFlags = CFNumberCreate(NULL, kCFNumberIntType, &flags);
         CFDictionarySetValue(mountOptions, kNetFSMountFlagsKey, mountFlags);
         CFRelease(mountFlags);
 
         __block bool finished = false;
         AsyncRequestID request = NULL;
-        int status = NetFSMountURLAsync(url, NULL, NULL, NULL, openOptions, mountOptions,
+        int status = NetFSMountURLAsync(url, mountPoint, NULL, NULL, openOptions, mountOptions,
                                        &request, queue, ^(int result, AsyncRequestID id, CFArrayRef paths) {
             if (!finished) {
                 finished = true;
                 completion(result, paths);
+            } else if (lateCompletion != NULL) {
+                lateCompletion();
             }
         });
         CFRelease(openOptions);
         CFRelease(mountOptions);
         CFRelease(url);
+        if (mountPoint != NULL) {
+            CFRelease(mountPoint);
+        }
 
         if (finished) {
             return;

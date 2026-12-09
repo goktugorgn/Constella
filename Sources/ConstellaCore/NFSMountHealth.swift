@@ -4,10 +4,12 @@ import Foundation
 public struct NFSMountInfo: Equatable, Sendable {
     public let isUnresponsive: Bool
     public let version: String?
+    public let transport: String?
 
-    public init(isUnresponsive: Bool, version: String? = nil) {
+    public init(isUnresponsive: Bool, version: String? = nil, transport: String? = nil) {
         self.isUnresponsive = isUnresponsive
         self.version = version
+        self.transport = transport
     }
 }
 
@@ -43,6 +45,10 @@ enum NFSMountHealth {
             let value = option.dropFirst("vers=".count)
             return value.wholeMatch(of: /[0-9]+(\.[0-9]+)?/) == nil ? nil : String(value)
         }
+
+        var transport: String? {
+            options.first { ["tcp", "udp", "tcp6", "udp6"].contains($0) }?.uppercased()
+        }
     }
 
     private struct Status: Decodable {
@@ -53,12 +59,13 @@ enum NFSMountHealth {
         }
     }
 
-    static func read() -> [MountedShare: NFSMountInfo]? {
+    static func read(at mountPath: String? = nil) -> [MountedShare: NFSMountInfo]? {
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(filePath: "/usr/bin/nfsstat")
-        // Listing all mounts avoids resolving or reading paths on the remote volume.
-        process.arguments = ["-m", "-f", "JSON"]
+        // A dedicated test path distinguishes two mounts of the same export.
+        // Normal health checks list all mounts without resolving their paths.
+        process.arguments = ["-f", "JSON", "-m"] + (mountPath.map { [$0] } ?? [])
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         do {
@@ -83,7 +90,8 @@ enum NFSMountHealth {
             let flags = entry.status?.flags ?? []
             let volume = MountedShare(path: entry.path, source: source)
             let unresponsive = flags.contains("not responding") || flags.contains("dead")
-            return (volume, NFSMountInfo(isUnresponsive: unresponsive, version: entry.parameters?.version))
+            return (volume, NFSMountInfo(isUnresponsive: unresponsive, version: entry.parameters?.version,
+                                         transport: entry.parameters?.transport))
         })
     }
 }

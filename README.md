@@ -1,45 +1,104 @@
-# Constella
+<p align="center">
+  <img src="./constella.svg" alt="Constella uygulama ikonu" width="152" height="152">
+</p>
 
-Constella manages NFS shares from the macOS menu bar. Save a server and export path, then use the menu to connect, disconnect, or open the mounted volume in Finder. Each share can enable automatic connection and optionally specify a backup address.
+<h1 align="center">Constella</h1>
 
-## Build and run
+<p align="center">
+  NFS paylaşımlarını macOS menü çubuğundan bağla ve Finder’da aç.
+</p>
 
-Use macOS 14 or later and a Swift 6 toolchain with a macOS SDK. The project has no third-party dependencies. From the project root:
+<p align="center">
+  <img src="./docs/badges/platform.svg" alt="Platform: macOS 14+">
+  <img src="./docs/badges/dil.svg" alt="Dil: Swift 6">
+  <img src="./docs/badges/protokol.svg" alt="Protokol: NFS 3, 4.0 ve 4.1">
+  <img src="./docs/badges/gelistirici.svg" alt="Geliştirici: Göktuğ Örgün">
+  <a href="./LICENSE"><img src="./docs/badges/lisans.svg" alt="Lisans: MIT"></a>
+</p>
+
+<p align="center">
+  <a href="#derle-ve-çalıştır">Derle ve çalıştır</a> &nbsp;·&nbsp;
+  <a href="#paylaşım-ekle">Paylaşım ekle</a> &nbsp;·&nbsp;
+  <a href="#bağlantı-davranışı">Bağlantı davranışı</a> &nbsp;·&nbsp;
+  <a href="#bildirimler">Bildirimler</a> &nbsp;·&nbsp;
+  <a href="#geliştirme">Geliştirme</a>
+</p>
+
+---
+
+## Menü çubuğundan Finder’a
+
+| İşlem | Constella’da |
+| --- | --- |
+| Dosyalara eriş | **Connect and Open in Finder** paylaşımı tek adımda bağlayıp Finder’da açar. Bağlı paylaşımları **Open in Finder** ile açabilirsin. |
+| Bağlantı bilgilerini gör | **Connection Details** sunucuyu, belirlenebiliyorsa birincil veya yedek adresin kullanıldığını, yerel bağlama yolunu ve macOS’un bildirdiği NFS sürümünü gösterir. Oturumdaki son bağlantı denemesi de burada görünür. |
+| Sık kullandığın paylaşımları hazır tut | Her paylaşımda otomatik bağlanmayı açabilir ve aynı paylaşım için bir yedek adres verebilirsin. **Launch at login**, macOS oturumu açıldığında Constella’yı başlatır. |
+| Bağlama seçeneklerini belirle | Otomatik protokol seçimini kullanabilir veya **NFS 4.1**, **NFS 4.0** ve **NFS 3** arasından seçim yapabilirsin. **Read-only**, paylaşımı salt okunur bağlar. |
+
+## Derle ve çalıştır
+
+macOS 14 veya üzeri ve macOS SDK’sını içeren Swift 6 araç seti gerekir. Constella, SwiftPM ile derlenir ve üçüncü taraf bağımlılığı içermez.
+
+Kaynak kodu GitHub’dan klonla ve uygulamayı derle.
 
 ```sh
-./Scripts/test.sh --jobs 2
+git clone https://github.com/goktugorgn/Constella.git
+cd Constella
 ./Scripts/bundle.sh --jobs 2
 open dist/Constella.app
 ```
 
-The build script renders the checked-in `constella.svg`, creates a local application bundle, and signs it ad hoc. The app's **Launch at login** preference is available from the bundle. macOS may ask for local-network access when it first attempts to reach a server.
+Betik, depodaki ikondan uygulama simgesini oluşturur ve `dist/Constella.app` paketini derleyip ad hoc imzalar. **Launch at login** seçeneğini kullanmak için bu paketi aç. Constella bir sunucuya ilk kez erişirken macOS yerel ağ izni isteyebilir.
 
-## Add a share
+## Paylaşım ekle
 
-1. Open the Constella menu and choose **Settings…**.
-2. Add a share, enter a hostname or IP and an absolute export path, and save it. The server address field accepts a host, for example `nas.example.net`. The path might be `/exports/media` on Linux or `/volume1/media` on a Synology server, depending on the actual export configuration and NFS version.
-3. Choose **Connect** from the share's menu, or use **Connect and Open in Finder** to open the volume as soon as it mounts. **Open in Finder** is available for a connected share. Enable **Connected servers** in Finder’s sidebar settings to show browsable network volumes under **Locations**.
-4. Enable **Connect automatically** for shares you want Constella to keep available. A deliberate eject pauses automatic mounting until you manually connect the share again.
+1. Constella menüsünden **Settings…** seçeneğini aç ve **+** düğmesine bas.
+2. Paylaşıma bir ad ver. **Server** alanına sunucu adını veya IP adresini, **Export path** alanına mutlak NFS paylaşım yolunu yaz. Örneğin `nas.example.net` sunucusunda yol Synology için `/volume1/media`, Linux için `/exports/media` olabilir. Gerçek yolu sunucu yapılandırması ve NFS sürümü belirler.
+3. **Save Share** düğmesine bas. Ardından paylaşım menüsünden **Connect and Open in Finder** komutunu seç.
+4. Paylaşımları Finder’da **Konumlar** altında görmek için Finder’ın kenar çubuğu ayarlarından **Bağlı sunucular** seçeneğini aç.
 
-Automatic protocol selection asks macOS to try NFS 4.1 through 3. Choose a single version if your server expects a different export path for v3 and v4. A backup address should reach the same export. Constella attempts it when the primary is unreachable and the share is unmounted.
+Ayar alanlarında macOS’un standart kesme, kopyalama, yapıştırma ve tümünü seçme kısayollarını kullanabilirsin.
 
-**Connection Details** shows the mounted server, whether the primary or backup address was used when it can be identified, the local mount path, and the NFS version reported by macOS. It also shows the time and result of the latest connection attempt made by Constella in the current session.
+### Bağlantıyı test et
 
-**Local file locking** is available when a share uses **NFS 3**. Use it when the server’s NFS lock requests time out over a routed or VPN connection. Locks then apply on this Mac only. Use server locking when multiple computers rely on shared locks while editing the same files.
+Paylaşım ayarlarının altındaki **Test Connection** düğmesi, formdaki sunucu, export yolu ve protokol seçimini kaydetmeden dener. Sonuç penceresi başarılı bağlantıyı veya hatayı, denenen adresi, macOS’un bildirdiği NFS sürümünü ve varsa taşıma protokolünü gösterir. Test, geçici ve salt okunur bir birim kullanır. Finder’daki mevcut bağlantı açık kalır.
 
-If you already have a working `mount_nfs` command, take the host and export path from the `host:/path` argument and match its NFS version in Constella. A separate argument such as `/Volumes/Media` is the local mount directory. If the server denies access, check the export’s NFS rule for the address this Mac actually uses to reach the server.
+## Bağlantı davranışı
 
-During an outage, Constella keeps existing mounts in place. It checks both server reachability and the NFS mount status reported by macOS. Finder or another application may wait for macOS to recover a file operation.
+- **Otomatik bağlantı.** Constella açılışta, ağ değiştiğinde ve Mac uykudan uyandığında bağlantıları kontrol eder. Paylaşımı Finder’dan çıkarırsan veya Constella’dan ayırırsan otomatik bağlantı, paylaşımı elle yeniden bağlayana kadar durur.
+- **Yedek adres.** Aynı paylaşımı sunan ikinci bir adres girebilirsin. Constella, birincil adrese erişemediğinde ve paylaşım bağlı olmadığında yedek adresi dener.
+- **Protokol ve kilitleme.** **Automatic**, macOS’tan NFS 4.1’den NFS 3’e kadar olan sürümleri denemesini ister. Örneğin VPN üzerinden sunucu kilit istekleri zaman aşımına uğrarsa **NFS 3** seçip **Local file locking** seçeneğini kullanabilirsin. Yerel kilitler yalnızca bu Mac’te geçerlidir. Birden fazla istemci aynı dosyalarda ortak kilitlere ihtiyaç duyuyorsa sunucu kilitlemesini kullan.
+- **Kesinti ve meşgul birimler.** Constella kesinti sırasında mevcut bağlantıları açık tutar. Sunucuya erişimi ve macOS’un bildirdiği NFS durumunu kontrol eder. Finder’daki veya başka uygulamalardaki dosya işlemleri bağlantının toparlanmasını bekleyebilir. Birim meşgulse Finder pencerelerini ve açık dosyaları kapatıp **Disconnect** komutunu yeniden dene. Meşgul veya yanıtsız birimde **Force Disconnect…** kullanılabilir. Zorla ayırmada bekleyen yazma işlemleri kaybolabilir.
 
-When macOS reports that a share is busy, close its Finder windows and open files, then retry **Disconnect**. An unresponsive share or a busy disconnect offers **Force Disconnect…** for that share. Confirm only after checking for outstanding file writes.
+<details>
+<summary>Paylaşım yolu ve erişim hatalarını kontrol et</summary>
 
-## Development
+Paylaşımı daha önce `mount_nfs` ile bağladıysan `host:/path` ifadesindeki sunucuyu ve yolu kullan. Constella’da aynı NFS sürümünü seç. `/Volumes/Media` gibi bir yol, Mac’teki yerel bağlama konumudur.
 
-See [AGENTS.md](AGENTS.md) for the code map, development workflow, and verification expectations. The optional local Obsidian workspace uses `proje/` in the working directory.
+Sunucu erişimi reddederse, Mac’inin NAS’a ulaşmak için kullandığı istemci IP’sine paylaşım kuralında izin verildiğini kontrol et.
 
-The macOS CI workflow runs the automated suite, builds the signed bundle, and runs `./Scripts/verify-bundle.sh` to check the signature and all ten app icon variants. You can run the same verification locally after building. Live Finder and NAS checks use a real macOS session and a suitable test export.
+</details>
 
-To run the native mount test, provide a disposable export that is currently unmounted. The test connects read-only and then disconnects the volume it mounted.
+## Bildirimler
+
+Derlediğin `Constella.app` paketini **Uygulamalar** klasörüne taşı ve oradan aç. Constella’nın **Settings…** penceresinde **Enable Connection Notifications** düğmesine bas ve macOS bildirim iznini ver. Constella başarılı bağlamaları, beklenmeyen bağlantı kayıplarını, toparlanmayı ve bağlama hatalarını Bildirim Merkezi’ne gönderir.
+
+Elle ayırma sessizdir. Tekrarlayan otomatik denemelerde ilk hata bildirilir. Bildirimlerin görünümünü **Sistem Ayarları → Bildirimler → Constella** bölümünden yönetebilirsin.
+
+## Geliştirme
+
+```sh
+./Scripts/test.sh --jobs 2
+./Scripts/bundle.sh --jobs 2
+./Scripts/verify-bundle.sh
+```
+
+GitHub Actions bu kontrolleri macOS’ta çalıştırır. Paket imzası ve uygulama ikonunun on boyut varyantı doğrulanır. Kod haritası ve geliştirme akışı için [AGENTS.md](./AGENTS.md) dosyasına bak.
+
+<details>
+<summary>Canlı NFS testi çalıştır</summary>
+
+Hâlihazırda bağlı olmayan, test için ayrılmış bir NFS paylaşımı kullan. Test, paylaşımı salt okunur bağlar ve oluşturduğu birimi ayırır.
 
 ```sh
 CONSTELLA_TEST_NFS_HOST=nas.example.net \
@@ -48,5 +107,10 @@ CONSTELLA_TEST_NFS_VERSION=v41 \
 ./Scripts/test.sh --jobs 2 --filter LiveNFSTests
 ```
 
-Omit the version to test automatic protocol selection. Use `v41`, `v40`, or `v3` to test a specific version.
-Set `CONSTELLA_TEST_NFS_LOCAL_LOCKS=1` together with `v3` to test local file locking.
+Otomatik seçimi denemek için sürüm değişkenini kaldır. Belirli bir sürüm için `v41`, `v40` veya `v3` kullan. Yerel kilitlemeyi sınamak için `v3` ile birlikte `CONSTELLA_TEST_NFS_LOCAL_LOCKS=1` ayarla.
+
+</details>
+
+## Lisans
+
+Constella, [MIT Lisansı](./LICENSE) ile yayımlanır.

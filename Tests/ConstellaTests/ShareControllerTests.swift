@@ -5,6 +5,95 @@ import Testing
 
 @MainActor
 struct ShareControllerTests {
+    @Test func connectionTestUsesUnsavedSettingsWithoutChangingTheMountedShare() async throws {
+        let saved = makeShare(auto: true)
+        let (controller, system, store) = fixture(saved)
+        await controller.connect(saved.id)
+        let existing = system.volumes
+        var events: [ShareConnectionEvent] = []
+        let subscription = controller.connectionEvents.sink { events.append($0) }
+        defer { subscription.cancel() }
+
+        let draft = Share(id: saved.id, host: " TEST.EXAMPLE. ", exportPath: "/media/",
+                          version: .v3, localLocks: true)
+        system.testInfo = .init(isUnresponsive: false, version: "3", transport: "TCP")
+        let result = try await controller.testConnection(draft)
+
+        #expect(result.endpoint == .init(host: "test.example", path: "/media"))
+        #expect(result.addressRole == .primary)
+        #expect(result.mountInfo == system.testInfo)
+        #expect(result.error == nil)
+        let attempt = try #require(system.testAttempts.first)
+        #expect(attempt.version == .v3)
+        #expect(attempt.localLocks)
+        #expect(system.volumes == existing)
+        #expect(system.unmounts.isEmpty)
+        #expect(controller.settings == store.value)
+        #expect(store.value.shares == [saved])
+        #expect(controller.lastConnectionAttempt(for: saved.id)?.error == nil)
+        #expect(events.isEmpty)
+    }
+
+    @Test func connectionTestReportsNegotiatedVersionOnTheBackup() async throws {
+        let draft = makeShare()
+        let (controller, system, _) = fixture()
+        system.failures["primary"] = .system(ETIMEDOUT)
+        system.testInfo = .init(isUnresponsive: false, version: "4.0", transport: "TCP")
+
+        let result = try await controller.testConnection(draft)
+
+        #expect(system.testAttempts.map(\.endpoint.host) == ["primary", "backup"])
+        #expect(system.testAttempts.map(\.version) == [.automatic, .automatic])
+        #expect(result.endpoint.host == "backup")
+        #expect(result.addressRole == .backup)
+        #expect(result.mountInfo?.version == "4.0")
+        #expect(result.error == nil)
+        #expect(controller.settings.shares.isEmpty)
+    }
+
+    @Test(arguments: [EACCES, EPROGUNAVAIL, EINPROGRESS])
+    func connectionTestShowsPrimaryErrorsWithoutMountingTheBackup(_ code: Int32) async throws {
+        let share = makeShare()
+        let (controller, system, _) = fixture(share)
+        system.failures["primary"] = .system(code)
+        let result = try await controller.testConnection(share)
+        #expect(result.error == MountError.system(code).localizedDescription)
+        #expect(result.addressRole == .primary)
+        #expect(system.testAttempts.map(\.endpoint.host) == ["primary"])
+        #expect(controller.lastError(for: share.id) == nil)
+    }
+
+    @Test func connectionTestDoesNotUseBackupWhileOriginalMountExists() async throws {
+        let share = makeShare()
+        let (controller, system, _) = fixture(share)
+        await controller.connect(share.id)
+        system.failures["primary"] = .system(ETIMEDOUT)
+        let result = try await controller.testConnection(share)
+        #expect(result.error == MountError.system(ETIMEDOUT).localizedDescription)
+        #expect(system.testAttempts.map(\.endpoint.host) == ["primary"])
+        #expect(system.volumes.count == 1)
+        #expect(system.unmounts.isEmpty)
+    }
+
+    @Test func connectionTestSerializesMountsForAnOverlappingShare() async throws {
+        let saved = makeShare(auto: true)
+        var draft = saved
+        draft.id = UUID()
+        let (controller, system, _) = fixture(saved)
+        system.delayedHosts = ["primary"]
+        let test = Task { try await controller.testConnection(draft) }
+        try await waitUntil { system.pending["primary"] != nil }
+        controller.refresh()
+        await controller.connect(saved.id)
+        #expect(system.attempts.isEmpty)
+        await #expect(throws: ShareError.busy) { try await controller.testConnection(saved) }
+        system.delayedHosts = []
+        system.pending.removeValue(forKey: "primary")?.resume()
+        _ = try await test.value
+        await controller.connect(saved.id)
+        #expect(system.attempts.map(\.endpoint.host) == ["primary"])
+    }
+
     @Test func primaryMountPassesSettingsWithoutTryingBackup() async throws {
         let share = Share(name: "Media", host: "primary", backupHost: "backup", exportPath: "/export",
                           version: .v41, readOnly: true)
@@ -71,12 +160,14 @@ struct ShareControllerTests {
         }
     }
 
-    @Test func genericNetFSFailureOnlyFallsBackWhenTransportIsUnavailable() async {
+    @Test(arguments: [Int32(-6602), EPROGUNAVAIL])
+    func ambiguousMountFailuresOnlyFallBackWhenTransportIsUnavailable(_ code: Int32) async {
         let share = makeShare()
         let (controller, system, _) = fixture(share)
-        system.failures["primary"] = .system(-6602)
+        system.failures["primary"] = .system(code)
         await controller.connect(share.id)
         #expect(system.attempts.map(\.endpoint.host) == ["primary"])
+        #expect(controller.lastError(for: share.id) == MountError.system(code).localizedDescription)
         system.unreachableHosts.insert("primary")
         await controller.connect(share.id)
         #expect(system.attempts.map(\.endpoint.host) == ["primary", "primary", "backup"])
@@ -146,6 +237,9 @@ struct ShareControllerTests {
     @Test func aConnectedVolumeRemainsMountedWhileServerIsUnreachable() async throws {
         let share = makeShare(auto: true)
         let (controller, system, _) = fixture(share)
+        var events: [ShareConnectionEvent] = []
+        let subscription = controller.connectionEvents.sink { events.append($0) }
+        defer { subscription.cancel() }
         await controller.connect(share.id)
         system.unreachableHosts.insert("primary")
         controller.refresh()
@@ -156,6 +250,63 @@ struct ShareControllerTests {
         system.unreachableHosts = []
         controller.refresh()
         try await waitUntil { controller.statuses[share.id] == .mounted("/Volumes/primary") }
+        #expect(events.map(\.kind) == [.connected, .unreachable, .restored])
+        #expect(events.allSatisfy { $0.shareID == share.id && $0.shareName == share.name })
+    }
+
+    @Test func manualEjectsAreQuietButUnexpectedVolumeRemovalIsReported() async throws {
+        let share = makeShare()
+        let (controller, system, _) = fixture(share)
+        var events: [ShareConnectionEvent.Kind] = []
+        let subscription = controller.connectionEvents.sink { events.append($0.kind) }
+        defer { subscription.cancel() }
+
+        await controller.connect(share.id)
+        await controller.disconnect(share.id)
+        await controller.connect(share.id)
+        let path = try #require(controller.volumePath(for: share.id))
+        controller.volumeWillUnmount(at: path)
+        system.volumes = []
+        controller.volumeDidUnmount(at: path)
+        #expect(controller.statuses[share.id] == .paused)
+        #expect(events == [.connected, .connected])
+
+        await controller.connect(share.id)
+        system.volumes = []
+        controller.volumeDidUnmount(at: path)
+        controller.refresh()
+        #expect(events == [.connected, .connected, .connected, .disconnected])
+    }
+
+    @Test func automaticFailuresAreReportedOnceUntilTheNextSuccessfulConnection() async throws {
+        let share = makeShare(auto: true)
+        let clock = Clock()
+        let (controller, system, _) = fixture(share, now: { clock.date })
+        var events: [ShareConnectionEvent.Kind] = []
+        let subscription = controller.connectionEvents.sink { events.append($0.kind) }
+        defer { subscription.cancel() }
+
+        system.failures["primary"] = .system(EACCES)
+        let failure = ShareConnectionEvent.Kind.failed(MountError.system(EACCES).localizedDescription)
+        controller.refresh()
+        try await waitUntil { events == [failure] }
+
+        clock.date = clock.date.addingTimeInterval(31)
+        controller.refresh()
+        try await waitUntil { controller.lastConnectionAttempt(for: share.id)?.finishedAt == clock.date }
+        #expect(events == [failure])
+        await controller.connect(share.id)
+        #expect(events == [failure, failure])
+
+        system.failures = [:]
+        await controller.connect(share.id)
+        #expect(events == [failure, failure, .connected])
+
+        system.volumes = []
+        system.failures["primary"] = .system(EACCES)
+        clock.date = clock.date.addingTimeInterval(31)
+        controller.refresh()
+        try await waitUntil { events == [failure, failure, .connected, .disconnected, failure] }
     }
 
     @Test func kernelOutageTakesPrecedenceOverAReachableTCPPort() async throws {
@@ -409,6 +560,8 @@ private final class SystemDouble: MountSystem {
 
     var volumes: [MountedShare] = []
     var attempts: [Attempt] = []
+    var testAttempts: [Attempt] = []
+    var testInfo: NFSMountInfo?
     var unmounts: [MountedShare] = []
     var unmountForces: [Bool] = []
     var failures: [String: MountError] = [:]
@@ -456,6 +609,16 @@ private final class SystemDouble: MountSystem {
         unmountForces.append(force)
         if let unmountFailure { throw unmountFailure }
         volumes.removeAll { $0 == volume }
+    }
+
+    func testMount(_ endpoint: Endpoint, version: NFSVersion, localLocks: Bool) async throws -> NFSMountInfo? {
+        testAttempts.append(.init(endpoint: endpoint, version: version, readOnly: true,
+                                  interactive: false, localLocks: localLocks))
+        if delayedHosts.contains(endpoint.host) {
+            await withCheckedContinuation { pending[endpoint.host] = $0 }
+        }
+        if let failure = failures[endpoint.host] { throw failure }
+        return testInfo
     }
 
     func isReachable(_ endpoint: Endpoint) async -> Bool { !unreachableHosts.contains(endpoint.host) }

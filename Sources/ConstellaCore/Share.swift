@@ -55,9 +55,15 @@ public struct Share: Identifiable, Codable, Equatable, Sendable {
     }
 
     public func validated() throws -> Share {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw ShareError.missingName }
+        var share = try validatedConnection()
+        share.name = name
+        return share
+    }
+
+    func validatedConnection() throws -> Share {
         var share = self
-        share.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !share.name.isEmpty else { throw ShareError.missingName }
         share.host = try Endpoint.normalize(host: host)
         if backupHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             share.backupHost = ""

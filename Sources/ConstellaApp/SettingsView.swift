@@ -1,9 +1,11 @@
 import ConstellaCore
 import ServiceManagement
 import SwiftUI
+import UserNotifications
 
 struct SettingsView: View {
     @ObservedObject var controller: ShareController
+    @ObservedObject var notifications: ConnectionNotifications
     @StateObject private var state = SettingsState()
 
     var body: some View {
@@ -26,6 +28,9 @@ struct SettingsView: View {
         .onAppear { state.loginStatus = SMAppService.mainApp.status }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didActivateApplicationNotification)) { _ in
             state.loginStatus = SMAppService.mainApp.status
+        }
+        .sheet(item: $state.connectionTest) { share in
+            ConnectionTestSheet(share: share, controller: controller)
         }
         .alert("Constella Settings", isPresented: Binding(
             get: { state.error != nil },
@@ -104,6 +109,8 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .accessibilityLabel("Local file locking")
+                    .accessibilityHint("File locks apply only on this Mac.")
                 }
                 Toggle("Read-only", isOn: share.readOnly)
                 Toggle("Connect automatically", isOn: share.autoConnect)
@@ -118,6 +125,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             HStack {
+                Button("Test Connection") { state.connectionTest = share.wrappedValue }
                 Spacer()
                 if state.savedShare == share.wrappedValue {
                     Label {
@@ -155,8 +163,37 @@ struct SettingsView: View {
                 Button("Open Login Items Settings") { SMAppService.openSystemSettingsLoginItems() }
             }
             Spacer()
+            if notifications.isAvailable { notificationControls }
         }
         .padding(12)
+    }
+
+    @ViewBuilder
+    private var notificationControls: some View {
+        switch notifications.authorizationStatus {
+        case .authorized, .provisional:
+            Label("Connection Notifications On", systemImage: "bell")
+                .foregroundStyle(.secondary)
+        case .denied:
+            Text("Notifications Off in System Settings")
+                .foregroundStyle(.secondary)
+        case .notDetermined:
+            Button("Enable Connection Notifications") {
+                Task {
+                    do {
+                        try await notifications.requestAuthorization()
+                    } catch let error as UNError where error.code == .notificationsNotAllowed {
+                        await notifications.refreshAuthorization()
+                        state.error = "Open Constella from the Applications folder and try again. If Constella appears in System Settings → Notifications, check that notifications are allowed."
+                    } catch {
+                        state.error = "Could not enable notifications. \(error.localizedDescription)"
+                    }
+                }
+            }
+            .disabled(notifications.isRequesting)
+        default:
+            EmptyView()
+        }
     }
 
     private func setLaunchAtLogin(_ enabled: Bool) {
@@ -177,7 +214,90 @@ struct SettingsView: View {
 private final class SettingsState: ObservableObject {
     @Published var selection: UUID?
     @Published var draft: Share?
+    @Published var connectionTest: Share?
     @Published var savedShare: Share?
     @Published var error: String?
     @Published var loginStatus = SMAppService.mainApp.status
+}
+
+private struct ConnectionTestSheet: View {
+    let share: Share
+    let controller: ShareController
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var state = ConnectionTestState()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let result = state.result {
+                switch result {
+                case .success(let test):
+                    status(error: test.error)
+                    details(test)
+                case .failure(let error):
+                    status(error: error.localizedDescription)
+                }
+                HStack {
+                    Spacer()
+                    Button("Done") { dismiss() }
+                        .keyboardShortcut(.defaultAction)
+                }
+            } else {
+                HStack(spacing: 12) {
+                    ProgressView().controlSize(.small)
+                    Text("Testing NFS Connection…").font(.headline)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 420, alignment: .leading)
+        .interactiveDismissDisabled(state.result == nil)
+        .task {
+            guard state.result == nil else { return }
+            do {
+                state.result = .success(try await controller.testConnection(share))
+            } catch {
+                state.result = .failure(error)
+            }
+        }
+    }
+
+    private func status(error: String?) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(error == nil ? "Connection Successful" : "Connection Failed",
+                  systemImage: error == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .font(.headline)
+                .foregroundStyle(error == nil ? Color.green : Color.red)
+                .accessibilityAddTraits(.isHeader)
+            if let error {
+                Text(error)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    private func details(_ test: ShareConnectionTestResult) -> some View {
+        let role = test.addressRole == .primary ? "Primary" : "Backup"
+        return Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 7) {
+            detail("Server", "\(test.endpoint.host) (\(role))")
+            detail("Export path", test.endpoint.path)
+            detail("Requested protocol", share.version.title)
+            if test.error == nil || test.mountInfo != nil {
+                detail("NFS version", test.mountInfo?.version ?? "Unavailable")
+                if let transport = test.mountInfo?.transport { detail("Transport", transport) }
+                detail("Test access", "Read-only")
+            }
+        }
+    }
+
+    private func detail(_ label: String, _ value: String) -> some View {
+        GridRow {
+            Text(label).foregroundStyle(.secondary)
+            Text(value).textSelection(.enabled)
+        }
+    }
+}
+
+@MainActor
+private final class ConnectionTestState: ObservableObject {
+    @Published var result: Result<ShareConnectionTestResult, Error>?
 }
