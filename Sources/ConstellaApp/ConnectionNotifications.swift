@@ -24,7 +24,11 @@ final class ConnectionNotifications: NSObject, ObservableObject, UNUserNotificat
 
     func refreshAuthorization() async {
         guard let center else { return }
-        let status = await center.notificationSettings().authorizationStatus
+        let status = await withCheckedContinuation { continuation in
+            center.getNotificationSettings { settings in
+                continuation.resume(returning: settings.authorizationStatus)
+            }
+        }
         if authorizationStatus != status { authorizationStatus = status }
     }
 
