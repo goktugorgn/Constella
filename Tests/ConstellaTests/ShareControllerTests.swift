@@ -1,0 +1,368 @@
+import Darwin
+import Foundation
+import Testing
+@testable import ConstellaCore
+
+@MainActor
+struct ShareControllerTests {
+    @Test func primaryMountPassesSettingsWithoutTryingBackup() async throws {
+        let share = Share(name: "Media", host: "primary", backupHost: "backup", exportPath: "/export",
+                          version: .v41, readOnly: true)
+        let (controller, system, _) = fixture(share)
+        await controller.connect(share.id)
+        #expect(system.attempts.map(\.endpoint.host) == ["primary"])
+        #expect(system.attempts.first?.version == .v41)
+        #expect(system.attempts.first?.readOnly == true)
+        #expect(system.attempts.first?.interactive == true)
+        #expect(system.attempts.first?.localLocks == false)
+        #expect(controller.statuses[share.id] == .mounted("/Volumes/primary"))
+    }
+
+    @Test func localLockingIsPassedToBothNFS3Addresses() async {
+        let share = Share(name: "Media", host: "primary", backupHost: "backup", exportPath: "/export",
+                          version: .v3, localLocks: true)
+        let (controller, system, _) = fixture(share)
+        system.failures["primary"] = .system(ENETUNREACH)
+        await controller.connect(share.id)
+        #expect(system.attempts.map(\.endpoint.host) == ["primary", "backup"])
+        #expect(system.attempts.map(\.localLocks) == [true, true])
+    }
+
+    @Test func backupIsUsedOnlyAfterRecognizedConnectionFailure() async {
+        let share = makeShare()
+        let (controller, system, _) = fixture(share)
+        system.failures["primary"] = .system(ENETUNREACH)
+        await controller.connect(share.id)
+        #expect(system.attempts.map(\.endpoint.host) == ["primary", "backup"])
+        system.failures = [:]
+        controller.refresh()
+        await controller.connect(share.id)
+        #expect(system.attempts.count == 2)
+        #expect(controller.volumePath(for: share.id) == "/Volumes/backup")
+    }
+
+    @Test(arguments: [EACCES, ENOENT, EINPROGRESS])
+    func errorsDoNotTriggerBackup(_ code: Int32) async {
+        let share = makeShare()
+        let (controller, system, _) = fixture(share)
+        system.failures["primary"] = .system(code)
+        await controller.connect(share.id)
+        #expect(system.attempts.map(\.endpoint.host) == ["primary"])
+        #expect(controller.lastError(for: share.id) != nil)
+        if code == EINPROGRESS {
+            await controller.connect(share.id)
+            #expect(system.attempts.count == 1)
+        }
+    }
+
+    @Test func genericNetFSFailureOnlyFallsBackWhenTransportIsUnavailable() async {
+        let share = makeShare()
+        let (controller, system, _) = fixture(share)
+        system.failures["primary"] = .system(-6602)
+        await controller.connect(share.id)
+        #expect(system.attempts.map(\.endpoint.host) == ["primary"])
+        system.unreachableHosts.insert("primary")
+        await controller.connect(share.id)
+        #expect(system.attempts.map(\.endpoint.host) == ["primary", "primary", "backup"])
+    }
+
+    @Test func manualDisconnectPausesUntilExplicitConnectEvenAfterRestart() async {
+        let share = makeShare(auto: true)
+        let (controller, system, store) = fixture(share)
+        await controller.connect(share.id)
+        await controller.disconnect(share.id)
+        #expect(store.value.paused.contains(share.id))
+        #expect(controller.statuses[share.id] == .paused)
+        let restarted = ShareController(store: store, system: system)
+        restarted.refresh()
+        await Task.yield()
+        #expect(restarted.statuses[share.id] == .paused)
+        #expect(system.attempts.count == 1)
+        await restarted.connect(share.id)
+        #expect(!store.value.paused.contains(share.id))
+        #expect(system.attempts.count == 2)
+    }
+
+    @Test func unsuccessfulManualReconnectKeepsAutomaticMountPaused() async {
+        let share = makeShare(auto: true)
+        let (controller, system, store) = fixture(share)
+        await controller.connect(share.id)
+        await controller.disconnect(share.id)
+        system.failures["primary"] = .system(EACCES)
+        await controller.connect(share.id)
+        #expect(store.value.paused.contains(share.id))
+        #expect(controller.volumePath(for: share.id) == nil)
+    }
+
+    @Test func finderEjectPausesButUnexpectedDisappearanceReconnects() async throws {
+        let share = makeShare(auto: true)
+        let (controller, system, store) = fixture(share)
+        await controller.connect(share.id)
+        controller.volumeWillUnmount(at: "/Volumes/primary")
+        system.volumes = []
+        controller.volumeDidUnmount(at: "/Volumes/primary")
+        controller.refresh()
+        #expect(store.value.paused.contains(share.id))
+        #expect(controller.statuses[share.id] == .paused)
+        await controller.connect(share.id)
+        system.volumes = []
+        controller.volumeDidUnmount(at: "/Volumes/primary")
+        #expect(!store.value.paused.contains(share.id))
+        let restarted = ShareController(store: store, system: system)
+        restarted.refresh()
+        try await waitUntil { system.attempts.count == 3 && restarted.volumePath(for: share.id) != nil }
+        #expect(system.attempts.last?.interactive == false)
+    }
+
+    @Test func cancelledFinderEjectDoesNotPauseLaterDisappearance() async throws {
+        let now = Clock()
+        let share = makeShare()
+        let (controller, system, store) = fixture(share, now: { now.date })
+        await controller.connect(share.id)
+        controller.volumeWillUnmount(at: "/Volumes/primary")
+        now.date = now.date.addingTimeInterval(31)
+        system.volumes = []
+        controller.refresh()
+        #expect(!store.value.paused.contains(share.id))
+        #expect(controller.statuses[share.id] == .disconnected)
+    }
+
+    @Test func aConnectedVolumeRemainsMountedWhileServerIsUnreachable() async throws {
+        let share = makeShare(auto: true)
+        let (controller, system, _) = fixture(share)
+        await controller.connect(share.id)
+        system.unreachableHosts.insert("primary")
+        controller.refresh()
+        try await waitUntil { controller.statuses[share.id] == .unreachable("/Volumes/primary") }
+        #expect(system.attempts.count == 1)
+        #expect(system.unmounts.isEmpty)
+        system.unreachableHosts = []
+        controller.refresh()
+        try await waitUntil { controller.statuses[share.id] == .mounted("/Volumes/primary") }
+    }
+
+    @Test func kernelOutageTakesPrecedenceOverAReachableTCPPort() async throws {
+        let share = makeShare(auto: true)
+        let (controller, system, _) = fixture(share)
+        await controller.connect(share.id)
+        system.kernelUnresponsive = Set(system.volumes)
+        controller.refresh()
+        try await waitUntil { controller.statuses[share.id] == .unreachable("/Volumes/primary") }
+        #expect(system.unreachableHosts.isEmpty)
+        #expect(system.attempts.count == 1)
+        #expect(system.unmounts.isEmpty)
+
+        system.kernelUnresponsive = []
+        controller.refresh()
+        try await waitUntil { controller.statuses[share.id] == .mounted("/Volumes/primary") }
+    }
+
+    @Test func disabledAutomaticModeDoesNotMountOnRefresh() async {
+        let share = makeShare()
+        let (controller, system, _) = fixture(share)
+        controller.refresh()
+        await Task.yield()
+        #expect(system.attempts.isEmpty)
+    }
+
+    @Test func automaticRetryIsThrottledAfterFailure() async throws {
+        let share = makeShare(auto: true)
+        let now = Clock()
+        let (controller, system, _) = fixture(share, now: { now.date })
+        system.failures["primary"] = .system(EACCES)
+        controller.refresh()
+        try await waitUntil { controller.lastError(for: share.id) != nil }
+        system.failures = [:]
+        controller.refresh()
+        await Task.yield()
+        #expect(system.attempts.count == 1)
+        now.date = now.date.addingTimeInterval(31)
+        controller.refresh()
+        try await waitUntil { controller.volumePath(for: share.id) != nil }
+        #expect(system.attempts.count == 2)
+    }
+
+    @Test func repeatedRequestsCannotOverlapAndOtherSharesStillWork() async throws {
+        let share = makeShare(auto: true)
+        let other = Share(name: "Office", host: "other", exportPath: "/shared")
+        let (controller, system, _) = fixture(share, other)
+        system.delayedHosts.insert("primary")
+        let first = Task { await controller.connect(share.id) }
+        try await waitUntil { system.pending["primary"] != nil }
+        controller.refresh()
+        await controller.connect(share.id)
+        await controller.disconnect(share.id)
+        await controller.connect(other.id)
+        #expect(system.attempts.map(\.endpoint.host) == ["primary", "other"])
+        #expect(controller.volumePath(for: other.id) == "/Volumes/other")
+        system.pending.removeValue(forKey: "primary")?.resume()
+        await first.value
+        #expect(controller.volumePath(for: share.id) == "/Volumes/primary")
+        #expect(system.unmounts.isEmpty)
+    }
+
+    @Test func busyUnmountKeepsMountedStateAndDoesNotPause() async {
+        let share = makeShare(auto: true)
+        let (controller, system, store) = fixture(share)
+        await controller.connect(share.id)
+        system.unmountFailure = .system(EBUSY)
+        let error = await controller.disconnect(share.id)
+        #expect(controller.statuses[share.id] == .mounted("/Volumes/primary"))
+        #expect(controller.lastError(for: share.id)?.contains("in use") == true)
+        #expect(error?.contains("Finder windows") == true)
+        #expect(system.unmountForces == [false])
+        #expect(controller.forceDisconnectCandidate(for: share.id) == system.volumes.first)
+        #expect(!store.value.paused.contains(share.id))
+    }
+
+    @Test func confirmedForceDisconnectUsesTheSelectedVolumeAndPausesAutoConnect() async throws {
+        let share = makeShare(auto: true)
+        let (controller, system, store) = fixture(share)
+        await controller.connect(share.id)
+        system.unmountFailure = .system(EBUSY)
+        await controller.disconnect(share.id)
+        let target = try #require(controller.forceDisconnectCandidate(for: share.id))
+        system.unmountFailure = nil
+
+        let error = await controller.disconnect(share.id, forceIfMatching: target)
+        #expect(error == nil)
+        #expect(system.unmountForces == [false, true])
+        #expect(system.unmounts == [target, target])
+        #expect(store.value.paused.contains(share.id))
+        #expect(controller.statuses[share.id] == .paused)
+    }
+
+    @Test func confirmationForAnOldVolumeCannotForceDisconnectItsReplacement() async throws {
+        let share = makeShare()
+        let (controller, system, _) = fixture(share)
+        await controller.connect(share.id)
+        let original = try #require(system.volumes.first)
+        let replacement = MountedShare(path: "/Volumes/Replacement", source: original.source)
+        system.volumes = [replacement]
+
+        let error = await controller.disconnect(share.id, forceIfMatching: original)
+        #expect(error == MountError.volumeChanged.localizedDescription)
+        #expect(system.unmounts.isEmpty)
+        #expect(controller.volumePath(for: share.id) == replacement.path)
+    }
+
+    @Test func existingNativeVolumeIsAdoptedWithoutRemounting() async {
+        let share = makeShare(auto: true)
+        let system = SystemDouble()
+        system.volumes = [.init(path: "/Volumes/Existing", source: "nfs://backup/export")]
+        let controller = ShareController(store: MemoryStore([share]), system: system)
+        await controller.connect(share.id)
+        #expect(controller.volumePath(for: share.id) == "/Volumes/Existing")
+        #expect(system.attempts.isEmpty)
+    }
+
+    @Test func duplicatesAndConnectedEditsAreRejected() async throws {
+        let share = makeShare()
+        let (controller, _, _) = fixture(share)
+        let duplicate = Share(name: "Other", host: "BACKUP", exportPath: "/export")
+        #expect(throws: ShareError.duplicate) { try controller.save(duplicate) }
+        await controller.connect(share.id)
+        var edited = share
+        edited.host = "elsewhere"
+        #expect(throws: ShareError.connected) { try controller.save(edited) }
+        #expect(throws: ShareError.connected) { try controller.remove(share.id) }
+        edited = share
+        edited.name = "Renamed"
+        try controller.save(edited)
+        #expect(controller.settings.shares.first?.name == "Renamed")
+    }
+
+    @Test func failedWriteDoesNotExposeUnsavedEdit() {
+        let share = makeShare()
+        let (controller, _, store) = fixture(share)
+        store.saveError = CocoaError(.fileWriteNoPermission)
+        var edited = share
+        edited.name = "Renamed"
+        #expect(throws: CocoaError.self) { try controller.save(edited) }
+        #expect(controller.settings.shares == [share])
+    }
+
+    private func makeShare(auto: Bool = false) -> Share {
+        Share(name: "Media", host: "primary", backupHost: "backup", exportPath: "/export", autoConnect: auto)
+    }
+
+    private func fixture(_ shares: Share..., now: @escaping () -> Date = Date.init)
+        -> (ShareController, SystemDouble, MemoryStore) {
+        let store = MemoryStore(shares)
+        let system = SystemDouble()
+        return (ShareController(store: store, system: system, now: now), system, store)
+    }
+
+    private func waitUntil(_ predicate: @MainActor () -> Bool) async throws {
+        for _ in 0..<100 {
+            if predicate() { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(predicate(), "The asynchronous operation did not finish")
+    }
+}
+
+private final class Clock {
+    var date = Date(timeIntervalSince1970: 100)
+}
+
+@MainActor
+private final class MemoryStore: ShareStore {
+    var value = ShareSettings()
+    var saveError: CocoaError?
+
+    init(_ shares: [Share]) { value.shares = shares }
+    func load() -> ShareSettings { value }
+
+    func save(_ settings: ShareSettings) throws {
+        if let saveError { throw saveError }
+        value = settings
+    }
+}
+
+@MainActor
+private final class SystemDouble: MountSystem {
+    struct Attempt {
+        let endpoint: Endpoint
+        let version: NFSVersion
+        let readOnly: Bool
+        let interactive: Bool
+        let localLocks: Bool
+    }
+
+    var volumes: [MountedShare] = []
+    var attempts: [Attempt] = []
+    var unmounts: [MountedShare] = []
+    var unmountForces: [Bool] = []
+    var failures: [String: MountError] = [:]
+    var unreachableHosts: Set<String> = []
+    var kernelUnresponsive: Set<MountedShare> = []
+    var delayedHosts: Set<String> = []
+    var pending: [String: CheckedContinuation<Void, Never>] = [:]
+    var unmountFailure: MountError?
+
+    func mountedShares() -> [MountedShare] { volumes }
+    func unresponsiveMounts() async -> Set<MountedShare>? { kernelUnresponsive }
+
+    func mount(_ endpoint: Endpoint, version: NFSVersion, readOnly: Bool, interactive: Bool,
+               localLocks: Bool) async throws -> [String] {
+        attempts.append(.init(endpoint: endpoint, version: version, readOnly: readOnly,
+                              interactive: interactive, localLocks: localLocks))
+        if delayedHosts.contains(endpoint.host) {
+            await withCheckedContinuation { pending[endpoint.host] = $0 }
+        }
+        if let failure = failures[endpoint.host] { throw failure }
+        let path = "/Volumes/\(endpoint.host)"
+        volumes.append(.init(path: path, source: "\(endpoint.host):\(endpoint.path)"))
+        return [path]
+    }
+
+    func unmount(_ volume: MountedShare, force: Bool) async throws {
+        unmounts.append(volume)
+        unmountForces.append(force)
+        if let unmountFailure { throw unmountFailure }
+        volumes.removeAll { $0 == volume }
+    }
+
+    func isReachable(_ endpoint: Endpoint) async -> Bool { !unreachableHosts.contains(endpoint.host) }
+}

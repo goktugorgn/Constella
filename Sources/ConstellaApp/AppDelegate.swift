@@ -1,0 +1,213 @@
+import AppKit
+import ConstellaCore
+import Network
+import SwiftUI
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let controller = ShareController(store: JSONShareStore.applicationSupport, system: MacMountSystem())
+    private let pathMonitor = NWPathMonitor()
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let menu = NSMenu()
+    private var timer: Timer?
+    private var settingsWindow: NSWindow?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if let image = NSImage(systemSymbolName: "externaldrive.connected.to.line.below",
+                               accessibilityDescription: "Constella") {
+            image.isTemplate = true
+            statusItem.button?.image = image
+        } else {
+            statusItem.button?.title = "NFS"
+        }
+        statusItem.button?.toolTip = "Constella NFS"
+        menu.delegate = self
+        menu.autoenablesItems = false
+        statusItem.menu = menu
+        rebuildMenu()
+
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(self, selector: #selector(volumeWillUnmount(_:)),
+                              name: NSWorkspace.willUnmountNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(volumeDidUnmount(_:)),
+                              name: NSWorkspace.didUnmountNotification, object: nil)
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didWakeNotification] {
+            workspace.addObserver(self, selector: #selector(environmentChanged), name: name, object: nil)
+        }
+        pathMonitor.pathUpdateHandler = { [weak self] _ in
+            Task { @MainActor in self?.controller.refresh() }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "Constella.NetworkChanges"))
+
+        timer = Timer.scheduledTimer(timeInterval: 15, target: self,
+                                     selector: #selector(environmentChanged), userInfo: nil, repeats: true)
+        controller.refresh()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        timer?.invalidate()
+        pathMonitor.cancel()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        controller.refresh()
+        rebuildMenu()
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        rebuildMenu()
+    }
+
+    @objc private func environmentChanged() { controller.refresh() }
+
+    @objc private func volumeWillUnmount(_ notification: Notification) {
+        if let path = volumePath(from: notification) { controller.volumeWillUnmount(at: path) }
+    }
+
+    @objc private func volumeDidUnmount(_ notification: Notification) {
+        if let path = volumePath(from: notification) { controller.volumeDidUnmount(at: path) }
+    }
+
+    private func volumePath(from notification: Notification) -> String? {
+        if let url = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL {
+            return url.path
+        }
+        return notification.userInfo?["NSDevicePath"] as? String
+    }
+
+    private func rebuildMenu() {
+        menu.removeAllItems()
+        if controller.settings.shares.isEmpty {
+            menu.addItem(disabledItem("No NFS shares"))
+        }
+
+        for share in controller.settings.shares {
+            let status = controller.statuses[share.id] ?? .disconnected
+            let row = NSMenuItem(title: "\(share.name) — \(label(for: status))", action: nil, keyEquivalent: "")
+            let actions = NSMenu()
+            actions.autoenablesItems = false
+            switch status {
+            case .mounted, .unreachable:
+                let open = item("Open in Finder", #selector(openInFinder(_:)), id: share.id)
+                if case .unreachable = status { open.isEnabled = false }
+                actions.addItem(open)
+                actions.addItem(item("Disconnect", #selector(disconnect(_:)), id: share.id))
+                if controller.forceDisconnectCandidate(for: share.id) != nil {
+                    actions.addItem(item("Force Disconnect…", #selector(forceDisconnect(_:)), id: share.id))
+                }
+            case .connecting, .disconnecting:
+                actions.addItem(disabledItem(label(for: status)))
+            case .disconnected, .paused, .failed:
+                let connect = item("Connect", #selector(connect(_:)), id: share.id)
+                connect.isEnabled = controller.canConnect(share.id)
+                actions.addItem(connect)
+            }
+            if let error = controller.lastError(for: share.id) {
+                let message = disabledItem(error)
+                message.toolTip = error
+                actions.addItem(.separator())
+                actions.addItem(message)
+            }
+            row.submenu = actions
+            menu.addItem(row)
+        }
+
+        if let error = controller.storageError ?? controller.systemError {
+            menu.addItem(.separator())
+            let message = disabledItem(error)
+            message.toolTip = error
+            menu.addItem(message)
+        }
+        menu.addItem(.separator())
+        menu.addItem(item("Settings…", #selector(showSettings), key: ","))
+        menu.addItem(item("Quit Constella", #selector(quit), key: "q"))
+    }
+
+    private func label(for status: ShareStatus) -> String {
+        switch status {
+        case .disconnected: "Disconnected"
+        case .paused: "Manually disconnected"
+        case .connecting: "Connecting…"
+        case .disconnecting: "Disconnecting…"
+        case .mounted: "Connected"
+        case .unreachable: "Server not responding"
+        case .failed: "Connection error"
+        }
+    }
+
+    private func item(_ title: String, _ action: Selector, id: UUID? = nil, key: String = "") -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = self
+        item.representedObject = id
+        return item
+    }
+
+    private func disabledItem(_ title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        return item
+    }
+
+    @objc private func connect(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        Task { await controller.connect(id) }
+    }
+
+    @objc private func disconnect(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        disconnect(id, forceIfMatching: nil)
+    }
+
+    @objc private func forceDisconnect(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID,
+              let target = controller.forceDisconnectCandidate(for: id),
+              let name = controller.settings.shares.first(where: { $0.id == id })?.name else { return }
+        let confirmation = NSAlert()
+        confirmation.alertStyle = .warning
+        confirmation.messageText = "Force disconnect \(name)?"
+        confirmation.informativeText = "Pending writes to this share may be lost."
+        confirmation.addButton(withTitle: "Cancel")
+        confirmation.addButton(withTitle: "Force Disconnect").hasDestructiveAction = true
+        NSApp.activate()
+        if confirmation.runModal() == .alertSecondButtonReturn {
+            disconnect(id, forceIfMatching: target)
+        }
+    }
+
+    private func disconnect(_ id: UUID, forceIfMatching target: MountedShare?) {
+        Task {
+            guard let error = await controller.disconnect(id, forceIfMatching: target) else { return }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Couldn’t disconnect the share"
+            alert.informativeText = error
+            if target == nil, controller.forceDisconnectCandidate(for: id) != nil {
+                alert.informativeText += "\n\nForce Disconnect is available in the share’s menu."
+            }
+            NSApp.activate()
+            alert.runModal()
+        }
+    }
+
+    @objc private func openInFinder(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID, let path = controller.volumePath(for: id) else { return }
+        NSWorkspace.shared.open(URL(filePath: path, directoryHint: .isDirectory))
+    }
+
+    @objc private func showSettings() {
+        if settingsWindow == nil {
+            let content = NSHostingController(rootView: SettingsView(controller: controller))
+            let window = NSWindow(contentViewController: content)
+            window.title = "Constella Settings"
+            window.isReleasedWhenClosed = false
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.center()
+            settingsWindow = window
+        }
+        settingsWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
+    @objc private func quit() { NSApp.terminate(nil) }
+}

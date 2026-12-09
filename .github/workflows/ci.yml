@@ -1,0 +1,19 @@
+name: macOS build and tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: ./Scripts/test.sh --jobs 2
+      - run: ./Scripts/bundle.sh --jobs 2
+      - run: codesign --verify --strict dist/Constella.app

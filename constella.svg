@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    
+    <clipPath id="squircleClip">
+      <rect x="64" y="64" width="896" height="896" rx="200" ry="200" />
+    </clipPath>
+
+    
+    <linearGradient id="bgSky" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d1326" />
+      <stop offset="50%" stop-color="#17153b" />
+      <stop offset="100%" stop-color="#221338" />
+    </linearGradient>
+
+    
+    <linearGradient id="neonBridge" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="35%" stop-color="#818cf8" />
+      <stop offset="70%" stop-color="#e879f9" />
+      <stop offset="100%" stop-color="#fb7185" />
+    </linearGradient>
+
+    
+    <linearGradient id="wormholeVert" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.85" />
+      <stop offset="50%" stop-color="#c084fc" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#fb7185" stop-opacity="0.85" />
+    </linearGradient>
+
+    
+    <linearGradient id="frameGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#cbd5e1" />
+      <stop offset="50%" stop-color="#64748b" />
+      <stop offset="100%" stop-color="#94a3b8" />
+    </linearGradient>
+
+    
+    <linearGradient id="textGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#bae6fd" />
+      <stop offset="50%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#f5d0fe" />
+    </linearGradient>
+
+    
+    <filter id="neonGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8" result="blur1" />
+      <feGaussianBlur stdDeviation="20" result="blur2" />
+      <feMerge>
+        <feMergeNode in="blur2" />
+        <feMergeNode in="blur1" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    
+    <filter id="softGlow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="45" />
+    </filter>
+  </defs>
+
+  
+  <g clip-path="url(#squircleClip)">
+    
+    <rect x="64" y="64" width="896" height="896" fill="url(#bgSky)" />
+
+    
+    <circle cx="320" cy="480" r="220" fill="#38bdf8" opacity="0.14" filter="url(#softGlow)" />
+    <circle cx="700" cy="540" r="240" fill="#e879f9" opacity="0.16" filter="url(#softGlow)" />
+    <circle cx="512" cy="760" r="180" fill="#fb7185" opacity="0.14" filter="url(#softGlow)" />
+
+    
+    <g fill="#ffffff" opacity="0.55">
+      <circle cx="210" cy="190" r="2" />
+      <circle cx="390" cy="160" r="1.5" />
+      <circle cx="650" cy="175" r="2" />
+      <circle cx="810" cy="230" r="2.5" />
+      <circle cx="180" cy="410" r="1.8" />
+      <circle cx="840" cy="450" r="1.8" />
+      <circle cx="240" cy="780" r="2" />
+      <circle cx="790" cy="800" r="2" />
+    </g>
+
+    
+    <g fill="none" stroke="url(#neonBridge)" stroke-linecap="round">
+      
+      <ellipse cx="512" cy="340" rx="290" ry="72" stroke-width="2" opacity="0.55" />
+      <ellipse cx="512" cy="390" rx="195" ry="48" stroke-width="2.2" opacity="0.7" />
+      <ellipse cx="512" cy="445" rx="135" ry="32" stroke-width="2.5" opacity="0.85" />
+      <ellipse cx="512" cy="512" rx="115" ry="26" stroke-width="2.5" opacity="0.9" />
+      <ellipse cx="512" cy="580" rx="135" ry="32" stroke-width="2.5" opacity="0.85" />
+      <ellipse cx="512" cy="640" rx="205" ry="50" stroke-width="2.2" opacity="0.7" />
+      <ellipse cx="512" cy="705" rx="305" ry="76" stroke-width="2" opacity="0.55" />
+
+      
+      <g stroke="url(#wormholeVert)" stroke-width="1.8" opacity="0.65">
+        <path d="M 512 270 L 512 780" />
+        <path d="M 445 275 C 465 440, 465 585, 440 775" />
+        <path d="M 579 275 C 559 440, 559 585, 584 775" />
+        <path d="M 365 288 C 425 445, 425 580, 355 762" />
+        <path d="M 659 288 C 599 445, 599 580, 669 762" />
+        <path d="M 275 310 C 395 450, 395 575, 260 740" />
+        <path d="M 749 310 C 629 450, 629 575, 764 740" />
+        <path d="M 190 345 C 375 455, 375 570, 175 710" />
+        <path d="M 834 345 C 649 455, 649 570, 849 710" />
+      </g>
+    </g>
+
+    
+    <g stroke="#bae6fd" stroke-width="2.2" opacity="0.85" filter="url(#neonGlow)">
+      <polyline points="260,265 370,225 495,335 615,255 735,215 795,295 615,255" fill="none" />
+      <polyline points="260,265 285,335 370,225" fill="none" />
+      <line x1="285" y1="335" x2="495" y2="335" />
+    </g>
+
+    
+    <g fill="#ffffff" filter="url(#neonGlow)">
+      
+      <path d="M 512 135 L 522 188 L 575 198 L 522 208 L 512 261 L 502 208 L 449 198 L 502 188 Z" fill="url(#neonBridge)" />
+      <circle cx="512" cy="198" r="7" fill="#ffffff" />
+
+      
+      <circle cx="260" cy="265" r="5.5" />
+      <circle cx="370" cy="225" r="6" />
+      <circle cx="285" cy="335" r="5" />
+      <circle cx="495" cy="335" r="5" />
+      <circle cx="615" cy="255" r="6" />
+      <circle cx="735" cy="215" r="5.5" />
+      <circle cx="795" cy="295" r="5" />
+    </g>
+
+    
+    <path d="M 365 495 C 300 520, 340 575, 512 575 C 684 575, 724 520, 659 495" fill="none" stroke="url(#neonBridge)" stroke-width="5" stroke-linecap="round" filter="url(#neonGlow)" />
+
+    
+    <g filter="url(#neonGlow)">
+      <path d="M 290 660 C 160 725, 220 825, 425 842" fill="none" stroke="#38bdf8" stroke-width="5" stroke-linecap="round" />
+      <polygon points="442,843 416,831 420,853" fill="#38bdf8" />
+
+      <path d="M 734 660 C 864 725, 804 825, 565 842" fill="none" stroke="#fb7185" stroke-width="5" stroke-linecap="round" />
+
+      
+      <ellipse cx="512" cy="842" rx="44" ry="18" fill="none" stroke="url(#neonBridge)" stroke-width="4" />
+      <ellipse cx="512" cy="842" rx="20" ry="8" fill="none" stroke="#bae6fd" stroke-width="3" />
+    </g>
+
+    
+    <g filter="url(#neonGlow)">
+      <text x="512" y="532" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, &#39;SF Pro Display&#39;, &#39;Segoe UI&#39;, Roboto, sans-serif" font-weight="800" font-size="78" letter-spacing="7" fill="url(#textGrad)" stroke="#0f172a" stroke-width="2">CONSTELLA</text>
+    </g>
+  </g>
+
+  
+  <rect x="64" y="64" width="896" height="896" rx="200" ry="200" fill="none" stroke="url(#frameGrad)" stroke-width="24" />
+  <rect x="76" y="76" width="872" height="872" rx="188" ry="188" fill="none" stroke="#ffffff" stroke-opacity="0.25" stroke-width="2" />
+</svg>

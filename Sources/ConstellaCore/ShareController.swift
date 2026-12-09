@@ -1,0 +1,335 @@
+import Combine
+import Darwin
+import Foundation
+
+public enum ShareStatus: Equatable, Sendable {
+    case disconnected, paused, connecting, disconnecting
+    case mounted(String), unreachable(String), failed(String)
+}
+
+@MainActor
+public final class ShareController: ObservableObject {
+    @Published public private(set) var settings = ShareSettings()
+    @Published public private(set) var statuses: [UUID: ShareStatus] = [:]
+    @Published public private(set) var storageError: String?
+    @Published public private(set) var systemError: String?
+
+    private let store: any ShareStore
+    private let system: any MountSystem
+    private let now: () -> Date
+    private var storeLoaded = false
+    private var volumes: [UUID: MountedShare] = [:]
+    private var operations: Set<UUID> = []
+    private var uncertain: Set<UUID> = []
+    private var probeRecords: [UUID: UUID] = [:]
+    private var unreachable: Set<UUID> = []
+    private var kernelUnresponsive: Set<MountedShare> = []
+    private var kernelCheckRunning = false
+    private var ejectIntents: [UUID: Date] = [:]
+    private var retryAfter: [UUID: Date] = [:]
+    private var errors: [UUID: String] = [:]
+    private var busyDisconnects: Set<UUID> = []
+
+    public init(store: any ShareStore, system: any MountSystem, now: @escaping () -> Date = Date.init) {
+        self.store = store
+        self.system = system
+        self.now = now
+        do {
+            settings = try store.load()
+            storeLoaded = true
+        } catch {
+            storageError = "Could not load saved shares. \(error.localizedDescription)"
+        }
+        reconcile()
+    }
+
+    public func save(_ input: Share) throws {
+        let share = try input.validated()
+        guard reconcile() else { throw ShareError.unknownMountState }
+        var updated = settings
+        let existing = updated.shares.firstIndex { $0.id == share.id }
+        if let existing {
+            guard !operations.contains(share.id) else { throw ShareError.busy }
+            if volumes[share.id] != nil || uncertain.contains(share.id) {
+                guard share.connectionMatches(updated.shares[existing]) else { throw ShareError.connected }
+            }
+        }
+        let endpoints = Set(share.endpoints)
+        guard !updated.shares.contains(where: {
+            $0.id != share.id && !endpoints.isDisjoint(with: $0.endpoints)
+        }) else { throw ShareError.duplicate }
+
+        if let existing {
+            updated.shares[existing] = share
+        } else {
+            updated.shares.append(share)
+        }
+        try commit(updated)
+        errors[share.id] = nil
+        retryAfter[share.id] = nil
+        refresh()
+    }
+
+    public func remove(_ id: UUID) throws {
+        guard reconcile() else { throw ShareError.unknownMountState }
+        guard !operations.contains(id), !uncertain.contains(id) else { throw ShareError.busy }
+        guard volumes[id] == nil else { throw ShareError.connected }
+        var updated = settings
+        updated.shares.removeAll { $0.id == id }
+        updated.paused.remove(id)
+        try commit(updated)
+        errors[id] = nil
+        retryAfter[id] = nil
+        ejectIntents[id] = nil
+        busyDisconnects.remove(id)
+        publish()
+    }
+
+    public func connect(_ id: UUID) async {
+        await connect(id, interactive: true)
+    }
+
+    @discardableResult
+    public func disconnect(_ id: UUID, forceIfMatching expected: MountedShare? = nil) async -> String? {
+        guard !operations.contains(id) else { return ShareError.busy.localizedDescription }
+        guard reconcile() else { return ShareError.unknownMountState.localizedDescription }
+        guard let volume = volumes[id] else { return nil }
+        if let expected, expected != volume { return MountError.volumeChanged.localizedDescription }
+        operations.insert(id)
+        errors[id] = nil
+        statuses[id] = .disconnecting
+        defer {
+            operations.remove(id)
+            reconcile()
+            publish()
+        }
+
+        do {
+            try await system.unmount(volume, force: expected != nil)
+            hold(id)
+            return nil
+        } catch {
+            if case .system(EBUSY)? = error as? MountError { busyDisconnects.insert(id) }
+            let message = error.localizedDescription
+            errors[id] = message
+            return message
+        }
+    }
+
+    public func forceDisconnectCandidate(for id: UUID) -> MountedShare? {
+        guard !operations.contains(id) else { return nil }
+        if case .unreachable? = statuses[id] { return volumes[id] }
+        return busyDisconnects.contains(id) ? volumes[id] : nil
+    }
+
+    public func volumeWillUnmount(at path: String) {
+        if let id = volumes.first(where: { $0.value.path == path })?.key {
+            ejectIntents[id] = now().addingTimeInterval(30)
+        }
+    }
+
+    public func volumeDidUnmount(at path: String) {
+        // Reconciliation also handles disappearance before this notification arrives.
+        if volumes.values.contains(where: { $0.path == path }) {
+            reconcile()
+        }
+        publish()
+    }
+
+    public func refresh() {
+        guard reconcile() else { return }
+        refreshKernelHealth()
+        let timestamp = now()
+        for share in settings.shares {
+            let id = share.id
+            guard !operations.contains(id) else { continue }
+            if let volume = volumes[id] {
+                probe(volume, for: share)
+            } else if share.autoConnect && !settings.paused.contains(id) && !uncertain.contains(id) &&
+                        (retryAfter[id] ?? .distantPast) <= timestamp {
+                retryAfter[id] = timestamp.addingTimeInterval(30)
+                Task { await connect(id, interactive: false) }
+            }
+        }
+    }
+
+    public func volumePath(for id: UUID) -> String? { volumes[id]?.path }
+    public func lastError(for id: UUID) -> String? { errors[id] }
+    public func canConnect(_ id: UUID) -> Bool { !uncertain.contains(id) && systemError == nil }
+
+    private func connect(_ id: UUID, interactive: Bool) async {
+        guard !operations.contains(id), !uncertain.contains(id), reconcile(), volumes[id] == nil,
+              let share = settings.shares.first(where: { $0.id == id }) else { return }
+        if !interactive {
+            guard share.autoConnect && !settings.paused.contains(id) else { return }
+        }
+        operations.insert(id)
+        errors[id] = nil
+        statuses[id] = .connecting
+        defer {
+            operations.remove(id)
+            retryAfter[id] = now().addingTimeInterval(30)
+            publish()
+        }
+
+        do {
+            guard let primary = share.endpoints.first else { throw ShareError.invalidHost(share.host) }
+            do {
+                try await mount(primary, share: share, interactive: interactive)
+            } catch let error as MountError where error.mayTryBackup && share.endpoints.count == 2 {
+                if error.needsReachabilityCheck, await system.isReachable(primary) { throw error }
+                guard reconcile() else { throw error }
+                if volumes[id] == nil {
+                    try await mount(share.endpoints[1], share: share, interactive: interactive)
+                }
+            }
+        } catch {
+            if let mountError = error as? MountError, mountError.isStillRunning {
+                uncertain.insert(id)
+            }
+            if !reconcile() || volumes[id] == nil {
+                errors[id] = error.localizedDescription
+            }
+        }
+        if interactive, volumes[id] != nil, settings.paused.contains(id) {
+            var updated = settings
+            updated.paused.remove(id)
+            do {
+                try commit(updated)
+            } catch {
+                errors[id] = error.localizedDescription
+            }
+        }
+    }
+
+    private func mount(_ endpoint: Endpoint, share: Share, interactive: Bool) async throws {
+        let paths = try await system.mount(endpoint, version: share.version, readOnly: share.readOnly,
+                                           interactive: interactive, localLocks: share.usesLocalLocks)
+        guard reconcile() else { throw MountError.noVolume }
+        if volumes[share.id] == nil, !paths.isEmpty {
+            let mounts = try system.mountedShares()
+            let assigned = Set(volumes.values.map(\.path))
+            volumes[share.id] = mounts.first { paths.contains($0.path) && !assigned.contains($0.path) }
+        }
+        guard volumes[share.id] != nil else { throw MountError.noVolume }
+    }
+
+    private func probe(_ volume: MountedShare, for share: Share) {
+        let id = share.id
+        guard probeRecords[id] == nil else { return }
+        let endpoint = volume.endpoint ?? share.endpoints.first
+        guard let endpoint else { return }
+        let token = UUID()
+        probeRecords[id] = token
+        Task {
+            let reachable = await system.isReachable(endpoint)
+            guard probeRecords[id] == token else { return }
+            probeRecords[id] = nil
+            guard volumes[id] == volume else { return }
+            if reachable { unreachable.remove(id) } else { unreachable.insert(id) }
+            publish()
+        }
+    }
+
+    private func refreshKernelHealth() {
+        guard !kernelCheckRunning, !volumes.isEmpty else { return }
+        let checked = Set(volumes.values)
+        kernelCheckRunning = true
+        Task {
+            let reported = await system.unresponsiveMounts()
+            kernelCheckRunning = false
+            guard let reported else { return }
+            kernelUnresponsive = reported.intersection(checked).intersection(volumes.values)
+            publish()
+        }
+    }
+
+    @discardableResult
+    private func reconcile() -> Bool {
+        let mounts: [MountedShare]
+        do {
+            mounts = try system.mountedShares()
+            systemError = nil
+        } catch {
+            systemError = "Could not read macOS mount state. \(error.localizedDescription)"
+            return false
+        }
+
+        let before = volumes
+        let timestamp = now()
+        ejectIntents = ejectIntents.filter { $0.value >= timestamp }
+        var matched: [UUID: MountedShare] = [:]
+        var usedPaths = Set<String>()
+        for share in settings.shares {
+            let id = share.id
+            if let previous = before[id], mounts.contains(previous) {
+                matched[id] = previous
+            } else if before[id] != nil, ejectIntents.removeValue(forKey: id) != nil,
+                      !operations.contains(id) {
+                hold(id)
+            } else {
+                matched[id] = mounts.first {
+                    guard !usedPaths.contains($0.path), let endpoint = $0.endpoint else { return false }
+                    return share.endpoints.contains(endpoint)
+                }
+            }
+            if let match = matched[id] {
+                usedPaths.insert(match.path)
+                if uncertain.remove(id) != nil { errors[id] = nil }
+            }
+            if before[id] != matched[id] {
+                unreachable.remove(id)
+                probeRecords[id] = nil
+                busyDisconnects.remove(id)
+            }
+        }
+        volumes = matched
+        kernelUnresponsive.formIntersection(matched.values)
+        publish()
+        return true
+    }
+
+    private func hold(_ id: UUID) {
+        var updated = settings
+        updated.paused.insert(id)
+        do {
+            try commit(updated)
+        } catch {
+            // Keep the user's intent for this session even if disk persistence fails.
+            settings = updated
+            errors[id] = error.localizedDescription
+        }
+    }
+
+    private func commit(_ updated: ShareSettings) throws {
+        guard storeLoaded else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        do {
+            try store.save(updated)
+            settings = updated
+            storageError = nil
+        } catch {
+            storageError = "Could not save share settings. \(error.localizedDescription)"
+            throw error
+        }
+    }
+
+    private func publish() {
+        var updated: [UUID: ShareStatus] = [:]
+        for share in settings.shares {
+            let id = share.id
+            if operations.contains(id) {
+                updated[id] = statuses[id]
+            } else if let volume = volumes[id] {
+                let unresponsive = unreachable.contains(id) || kernelUnresponsive.contains(volume)
+                updated[id] = unresponsive ? .unreachable(volume.path) : .mounted(volume.path)
+            } else if let error = errors[id] {
+                updated[id] = .failed(error)
+            } else {
+                updated[id] = settings.paused.contains(id) ? .paused : .disconnected
+            }
+        }
+        if statuses != updated { statuses = updated }
+    }
+}
