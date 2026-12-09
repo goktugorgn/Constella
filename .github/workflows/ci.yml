@@ -1,19 +1,169 @@
-name: macOS build and tests
+name: macOS CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  macos:
-    runs-on: macos-15
+  verify:
+    name: ${{ matrix.runner }} · ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-26
+            arch: arm64
+            coverage: true
+    steps:
+      - name: Record runner and toolchain
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          REPORT_DIR="$RUNNER_TEMP/constella-ci"
+          mkdir -p "$REPORT_DIR"
+          printf 'REPORT_DIR=%s\n' "$REPORT_DIR" >> "$GITHUB_ENV"
+          [[ "$(uname -m)" == "$EXPECTED_ARCH" ]]
+          {
+            sw_vers
+            uname -m
+            xcodebuild -version
+            swift --version
+          } | tee "$REPORT_DIR/toolchain.txt"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run Swift tests
+        id: tests
+        env:
+          RUN_COVERAGE: ${{ matrix.coverage == true }}
+        run: |
+          options=(--jobs 2 --disable-xctest --xunit-output "$REPORT_DIR/tests.xml")
+          if [[ "$RUN_COVERAGE" == true ]]; then
+            options+=(--enable-code-coverage)
+          fi
+          ./Scripts/test.sh "${options[@]}" 2>&1 | tee "$REPORT_DIR/tests.log"
+
+      - name: Report production line coverage
+        if: matrix.coverage
+        run: |
+          coverage=$(swift test --show-codecov-path)
+          cp "$coverage" "$REPORT_DIR/coverage.json"
+          python3 Scripts/summarize-coverage.py "$coverage" | tee "$REPORT_DIR/coverage.md"
+
+      - name: Build release bundle
+        id: bundle
+        run: ./Scripts/bundle.sh --jobs 2 2>&1 | tee "$REPORT_DIR/build.log"
+
+      - name: Verify app signature, metadata, architecture and icons
+        id: verify
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: ./Scripts/verify-bundle.sh dist/Constella.app "$EXPECTED_ARCH" 2>&1 | tee "$REPORT_DIR/package.log"
+
+      - name: Smoke-test the signed executable
+        id: launch
+        run: |
+          settings="$HOME/Library/Application Support/Constella/Shares.json"
+          if [[ -e "$settings" || -L "$settings" ]]; then
+            echo "The startup check requires a fresh account with no saved shares."
+            exit 1
+          fi
+          dist/Constella.app/Contents/MacOS/Constella > "$REPORT_DIR/startup.log" 2>&1 &
+          app_pid=$!
+          trap 'kill "$app_pid" 2>/dev/null || true' EXIT
+          sleep 3
+          if ! kill -0 "$app_pid" 2>/dev/null; then
+            cat "$REPORT_DIR/startup.log"
+            echo "Constella exited during startup."
+            exit 1
+          fi
+          kill "$app_pid"
+          wait "$app_pid" || [[ "$?" == 143 ]]
+          trap - EXIT
+          echo "Constella stayed running during the startup check." | tee -a "$REPORT_DIR/startup.log"
+
+      - name: Archive the verified app
+        if: github.event_name != 'pull_request'
+        run: |
+          archive="$REPORT_DIR/Constella.app.zip"
+          unpacked=$(mktemp -d)
+          trap 'rm -rf "$unpacked"' EXIT
+          ditto -c -k --keepParent dist/Constella.app "$archive"
+          ditto -x -k "$archive" "$unpacked"
+          codesign --verify --strict "$unpacked/Constella.app"
+
+      - name: Write run summary
+        if: ${{ !cancelled() }}
+        env:
+          TEST_OUTCOME: ${{ steps.tests.outcome }}
+          BUILD_OUTCOME: ${{ steps.bundle.outcome }}
+          PACKAGE_OUTCOME: ${{ steps.verify.outcome }}
+          STARTUP_OUTCOME: ${{ steps.launch.outcome }}
+        run: |
+          {
+            echo '### macOS checks'
+            echo
+            echo '| Check | Result |'
+            echo '| --- | --- |'
+            printf '| Swift tests | %s |\n' "$TEST_OUTCOME"
+            printf '| Release build | %s |\n' "$BUILD_OUTCOME"
+            printf '| Package verification | %s |\n' "$PACKAGE_OUTCOME"
+            printf '| App startup | %s |\n' "$STARTUP_OUTCOME"
+            echo
+            if [[ -f "$REPORT_DIR/toolchain.txt" ]]; then
+              echo '```text'
+              cat "$REPORT_DIR/toolchain.txt"
+              echo '```'
+            fi
+            if [[ -f "$REPORT_DIR/tests.log" ]]; then
+              echo
+              echo '```text'
+              awk '/Test run with|skipped:/' "$REPORT_DIR/tests.log"
+              echo '```'
+            fi
+            if [[ -f "$REPORT_DIR/coverage.md" ]]; then
+              echo
+              cat "$REPORT_DIR/coverage.md"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload reports and verified bundle
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: constella-${{ matrix.runner }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/constella-ci
+          retention-days: 7
+
+  thread-sanitizer:
+    name: Thread Sanitizer · macos-26
+    if: github.event_name != 'pull_request'
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - run: swift --version
-      - run: ./Scripts/test.sh --jobs 2
-      - run: ./Scripts/bundle.sh --jobs 2
-      - run: ./Scripts/verify-bundle.sh
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check for data races
+        run: ./Scripts/test.sh --jobs 2 --disable-xctest --sanitize=thread

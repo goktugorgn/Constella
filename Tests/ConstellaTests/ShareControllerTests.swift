@@ -5,6 +5,23 @@ import Testing
 
 @MainActor
 struct ShareControllerTests {
+    @Test func doesNotGuessTheVersionWhenMacOSOmitsItsMountReport() async throws {
+        let (controller, system, _) = fixture()
+        let result = try await controller.testConnection(makeShare())
+        #expect(system.testAttempts.count == 1)
+        #expect(result.error == nil)
+        #expect(result.mountInfo == nil)
+    }
+
+    @Test func reportsAnUnresponsiveTestMountWithoutTryingTheBackup() async throws {
+        let (controller, system, _) = fixture()
+        system.testInfo = .init(isUnresponsive: true, version: "3", transport: "TCP")
+        let result = try await controller.testConnection(makeShare())
+        #expect(result.error != nil)
+        #expect(result.mountInfo?.version == "3")
+        #expect(system.testAttempts.map(\.endpoint.host) == ["primary"])
+    }
+
     @Test func connectionTestUsesUnsavedSettingsWithoutChangingTheMountedShare() async throws {
         let saved = makeShare(auto: true)
         let (controller, system, store) = fixture(saved)
@@ -403,6 +420,25 @@ struct ShareControllerTests {
         controller.refresh()
         try await waitUntil { controller.volumePath(for: share.id) != nil }
         #expect(system.attempts.count == 2)
+    }
+
+    @Test func unconfirmedMountCancellationBlocksRetriesUntilTheVolumeAppears() async {
+        let share = makeShare()
+        let (controller, system, _) = fixture(share)
+        system.failures["primary"] = .system(EINPROGRESS)
+        await controller.connect(share.id)
+        #expect(!controller.canConnect(share.id))
+
+        system.failures = [:]
+        await controller.connect(share.id)
+        #expect(system.attempts.map(\.endpoint.host) == ["primary"])
+
+        let arrived = MountedShare(path: "/Volumes/Late", source: "primary:/export")
+        system.volumes = [arrived]
+        controller.refresh()
+        #expect(controller.canConnect(share.id))
+        #expect(controller.statuses[share.id] == .mounted(arrived.path))
+        #expect(controller.lastError(for: share.id) == nil)
     }
 
     @Test func repeatedRequestsCannotOverlapAndOtherSharesStillWork() async throws {

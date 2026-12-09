@@ -5,7 +5,31 @@ import Testing
 private let environment = ProcessInfo.processInfo.environment
 
 @MainActor
+@Suite(.serialized)
 struct LiveNFSTests {
+    @Test func failedLocalNetFSTestRemovesItsTemporaryMountPoint() async throws {
+        let prefix = MacMountSystem.testMountPrefix
+        let parent = URL(filePath: prefix).deletingLastPathComponent()
+        let basename = URL(filePath: prefix).lastPathComponent
+        func testDirectories() throws -> Set<String> {
+            Set(try FileManager.default.contentsOfDirectory(atPath: parent.path).filter { $0.hasPrefix(basename) })
+        }
+        let before = try testDirectories()
+        // A unique export name avoids reusing any localhost mount or contacting a NAS.
+        let endpoint = Endpoint(host: "127.0.0.1", path: "/constella-ci-\(UUID().uuidString)")
+        do {
+            _ = try await MacMountSystem().testMount(endpoint, version: .v3, localLocks: false)
+            Issue.record("An unconfigured loopback export unexpectedly mounted")
+        } catch let error as MountError {
+            if case .system = error {
+                // A missing NFS service and local-network denial are both valid here.
+            } else {
+                Issue.record(error)
+            }
+        }
+        #expect(try testDirectories() == before)
+    }
+
     @Test(.enabled(if: environment["CONSTELLA_TEST_NFS_HOST"] != nil &&
                     environment["CONSTELLA_TEST_NFS_EXPORT"] != nil,
                    "Set CONSTELLA_TEST_NFS_HOST and CONSTELLA_TEST_NFS_EXPORT to a disposable export."))

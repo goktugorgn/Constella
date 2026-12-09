@@ -57,6 +57,52 @@ struct ShareTests {
 
 @MainActor
 struct ShareStoreTests {
+    @Test func loadsLegacySettingsWithoutLocalLocking() throws {
+        let directory = URL.temporaryDirectory.appending(path: "ConstellaTests-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = JSONShareStore(url: directory.appending(path: "Shares.json"))
+        let legacy = """
+        {
+          "shares": [{
+            "id": "B3F17E91-18B3-4531-9D16-3A57C5685BAD",
+            "name": "Legacy share",
+            "host": "nas.example.net",
+            "backupHost": "",
+            "exportPath": "/work",
+            "version": "v3",
+            "readOnly": true,
+            "autoConnect": true
+          }],
+          "paused": ["B3F17E91-18B3-4531-9D16-3A57C5685BAD"]
+        }
+        """
+        try Data(legacy.utf8).write(to: store.url)
+
+        let settings = try store.load()
+        let share = try #require(settings.shares.first)
+        #expect(share.version == .v3)
+        #expect(share.localLocks == nil)
+        #expect(!share.usesLocalLocks)
+        #expect(settings.paused == [share.id])
+    }
+
+    @Test func controllerDoesNotOverwriteUnreadableSettings() throws {
+        let directory = URL.temporaryDirectory.appending(path: "ConstellaTests-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = JSONShareStore(url: directory.appending(path: "Shares.json"))
+        let broken = Data(#"{"shares":["#.utf8)
+        try broken.write(to: store.url)
+        let controller = ShareController(store: store, system: MacMountSystem())
+        #expect(controller.storageError != nil)
+
+        let draft = Share(name: "Work", host: "nas.example.net", exportPath: "/work")
+        #expect(throws: CocoaError.self) { try controller.save(draft) }
+        #expect(controller.settings.shares.isEmpty)
+        #expect(try Data(contentsOf: store.url) == broken)
+    }
+
     @Test func settingsRoundTripIncludingManualDisconnect() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "ConstellaTests-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }

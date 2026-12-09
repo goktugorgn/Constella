@@ -14,6 +14,7 @@
   <img src="./docs/badges/protokol.svg" alt="Protokol: NFS 3, 4.0 ve 4.1">
   <img src="./docs/badges/gelistirici.svg" alt="Geliştirici: Göktuğ Örgün">
   <a href="./LICENSE"><img src="./docs/badges/lisans.svg" alt="Lisans: MIT"></a>
+  <a href="https://github.com/goktugorgn/Constella/actions/workflows/ci.yml"><img src="https://github.com/goktugorgn/Constella/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="macOS CI durumu"></a>
 </p>
 
 <p align="center">
@@ -93,7 +94,13 @@ Elle ayırma sessizdir. Tekrarlayan otomatik denemelerde ilk hata bildirilir. Bi
 ./Scripts/verify-bundle.sh
 ```
 
-GitHub Actions bu kontrolleri macOS’ta çalıştırır. Paket imzası ve uygulama ikonunun on boyut varyantı doğrulanır. Kod haritası ve geliştirme akışı için [AGENTS.md](./AGENTS.md) dosyasına bak.
+### GitHub Actions
+
+`main` dalına gönderim, pull request ve **Run workflow** ile başlatılan koşular macOS 15’te Apple Silicon ve Intel, macOS 26’da Apple Silicon üzerinde testleri ve üretim derlemesini çalıştırır. Her ortamda paket imzası, Info.plist, ikili dosyanın mimarisi ve minimum macOS hedefi, on ikon varyantı ve uygulamanın başlatılması kontrol edilir. `main` ve elle başlatılan koşular ayrıca Thread Sanitizer ile veri yarışlarını arar.
+
+Koşunun **Summary** sayfasında işlerin sonucu ve macOS 26 kaynak kapsamı görünür. **Artifacts** bölümünden test raporlarını, derleme günlüklerini ve `main` veya elle başlatılan koşulardan ad hoc imzalı deneme paketini indirebilirsin. Dosyalar yedi gün saklanır. [macOS CI koşuları](https://github.com/goktugorgn/Constella/actions/workflows/ci.yml)
+
+Otomatik NFS bütünleşme testi yalnızca yerel Mac üzerindeki başarısız bağlantının temizlenmesini denetler. Gerçek bir NAS’a bağlanma testi aşağıdaki ortam değişkenleriyle etkinleşir. En eski derleme hedefi macOS 14. Mevcut runner’lar uygulamayı macOS 15 ve 26 üzerinde başlatır.
 
 <details>
 <summary>Canlı NFS testi çalıştır</summary>
@@ -104,7 +111,7 @@ Hâlihazırda bağlı olmayan, test için ayrılmış bir NFS paylaşımı kulla
 CONSTELLA_TEST_NFS_HOST=nas.example.net \
 CONSTELLA_TEST_NFS_EXPORT=/exports/test \
 CONSTELLA_TEST_NFS_VERSION=v41 \
-./Scripts/test.sh --jobs 2 --filter LiveNFSTests
+./Scripts/test.sh --jobs 2 --filter mountAndUnmountReadOnlyExport
 ```
 
 Otomatik seçimi denemek için sürüm değişkenini kaldır. Belirli bir sürüm için `v41`, `v40` veya `v3` kullan. Yerel kilitlemeyi sınamak için `v3` ile birlikte `CONSTELLA_TEST_NFS_LOCAL_LOCKS=1` ayarla.
