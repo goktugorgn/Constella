@@ -176,10 +176,34 @@ struct SettingsView: View {
                 Button("Open Login Items Settings") { SMAppService.openSystemSettingsLoginItems() }
             }
             Spacer()
+            Link(destination: URL(string: "https://github.com/goktugorgn/Constella")!) {
+                HStack(spacing: 5) {
+                    if let icon = Self.githubIcon {
+                        Image(nsImage: icon)
+                            .renderingMode(.template)
+                            .resizable()
+                            .frame(width: 14, height: 14)
+                            .accessibilityHidden(true)
+                    }
+                    Text("goktugorgn/Constella")
+                }
+                .foregroundStyle(.blue)
+            }
+            .fixedSize()
+            .help("Open the Constella repository on GitHub")
             if notifications.isAvailable { notificationControls }
         }
         .padding(12)
     }
+
+    private static let githubIcon: NSImage? = {
+        let packagedResources = Bundle.main.url(forResource: "Constella_ConstellaApp", withExtension: "bundle")
+            .flatMap { Bundle(url: $0) }
+        let resources = packagedResources ?? .module
+        guard let url = resources.url(forResource: "mark-github-16", withExtension: "svg",
+                                      subdirectory: "Resources") else { return nil }
+        return NSImage(contentsOf: url)
+    }()
 
     @ViewBuilder
     private var notificationControls: some View {

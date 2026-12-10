@@ -8,7 +8,7 @@ let package = Package(
     targets: [
         .target(name: "ConstellaSystem", linkerSettings: [.linkedFramework("NetFS")]),
         .target(name: "ConstellaCore", dependencies: ["ConstellaSystem"]),
-        .executableTarget(name: "ConstellaApp", dependencies: ["ConstellaCore"]),
+        .executableTarget(name: "ConstellaApp", dependencies: ["ConstellaCore"], resources: [.copy("Resources")]),
         .testTarget(name: "ConstellaTests", dependencies: ["ConstellaCore", "ConstellaApp"])
     ]
 )
