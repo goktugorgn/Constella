@@ -53,11 +53,20 @@ struct ShareTests {
         share.version = .v41
         #expect(try share.validated().localLocks == nil)
     }
+
+    @Test(arguments: NFSVersion.allCases)
+    func requestsNameNormalizationOnlyWhenEnabled(_ version: NFSVersion) throws {
+        let endpoint = Endpoint(host: "nas", path: "/export")
+        let options = version == .v3 ? "vers:3,locallocks" : "vers:\(version.mountOption)"
+        #expect(try endpoint.url(version: version, localLocks: true).query == "options=\(options)")
+        #expect(try endpoint.url(version: version, localLocks: true, normalizeNames: true).query ==
+                "options=\(options),nfc")
+    }
 }
 
 @MainActor
 struct ShareStoreTests {
-    @Test func loadsLegacySettingsWithoutLocalLocking() throws {
+    @Test func loadsLegacySettingsWithoutNewMountOptions() throws {
         let directory = URL.temporaryDirectory.appending(path: "ConstellaTests-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -84,6 +93,7 @@ struct ShareStoreTests {
         #expect(share.version == .v3)
         #expect(share.localLocks == nil)
         #expect(!share.usesLocalLocks)
+        #expect(!share.usesNameNormalization)
         #expect(settings.paused == [share.id])
     }
 
@@ -118,6 +128,7 @@ struct ShareStoreTests {
         #expect(try store.load().shares.first?.localLocks == nil)
         settings.shares[0].version = .v3
         settings.shares[0].localLocks = true
+        settings.shares[0].normalizeNames = true
         try store.save(settings)
         #expect(try store.load() == settings)
         try Data("broken".utf8).write(to: store.url)

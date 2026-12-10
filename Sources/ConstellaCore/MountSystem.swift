@@ -80,8 +80,9 @@ public protocol MountSystem {
     func mountedShares() throws -> [MountedShare]
     func mountInfo() async -> [MountedShare: NFSMountInfo]?
     func mount(_ endpoint: Endpoint, version: NFSVersion, readOnly: Bool, interactive: Bool,
-               localLocks: Bool) async throws -> [String]
-    func testMount(_ endpoint: Endpoint, version: NFSVersion, localLocks: Bool) async throws -> NFSMountInfo?
+               localLocks: Bool, normalizeNames: Bool) async throws -> [String]
+    func testMount(_ endpoint: Endpoint, version: NFSVersion, localLocks: Bool,
+                   normalizeNames: Bool) async throws -> NFSMountInfo?
     func unmount(_ volume: MountedShare, force: Bool) async throws
     func isReachable(_ endpoint: Endpoint) async -> Bool
 }
@@ -111,13 +112,14 @@ public struct MacMountSystem: MountSystem {
     }
 
     public func mount(_ endpoint: Endpoint, version: NFSVersion, readOnly: Bool,
-                      interactive: Bool, localLocks: Bool = false) async throws -> [String] {
-        let url = try endpoint.url(version: version, localLocks: localLocks)
+                      interactive: Bool, localLocks: Bool = false, normalizeNames: Bool = false) async throws -> [String] {
+        let url = try endpoint.url(version: version, localLocks: localLocks, normalizeNames: normalizeNames)
         return try await requestMount(url, readOnly: readOnly, interactive: interactive)
     }
 
-    public func testMount(_ endpoint: Endpoint, version: NFSVersion, localLocks: Bool) async throws -> NFSMountInfo? {
-        let url = try endpoint.url(version: version, localLocks: localLocks)
+    public func testMount(_ endpoint: Endpoint, version: NFSVersion, localLocks: Bool,
+                          normalizeNames: Bool = false) async throws -> NFSMountInfo? {
+        let url = try endpoint.url(version: version, localLocks: localLocks, normalizeNames: normalizeNames)
         let path = Self.testMountPrefix + UUID().uuidString
         try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])

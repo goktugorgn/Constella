@@ -32,7 +32,7 @@ struct ShareControllerTests {
         defer { subscription.cancel() }
 
         let draft = Share(id: saved.id, host: " TEST.EXAMPLE. ", exportPath: "/media/",
-                          version: .v3, localLocks: true)
+                          version: .v3, localLocks: true, normalizeNames: true)
         system.testInfo = .init(isUnresponsive: false, version: "3", transport: "TCP")
         let result = try await controller.testConnection(draft)
 
@@ -43,6 +43,7 @@ struct ShareControllerTests {
         let attempt = try #require(system.testAttempts.first)
         #expect(attempt.version == .v3)
         #expect(attempt.localLocks)
+        #expect(attempt.normalizeNames)
         #expect(system.volumes == existing)
         #expect(system.unmounts.isEmpty)
         #expect(controller.settings == store.value)
@@ -126,14 +127,31 @@ struct ShareControllerTests {
         #expect(controller.statuses[share.id] == .mounted("/Volumes/primary"))
     }
 
-    @Test func localLockingIsPassedToBothNFS3Addresses() async {
+    @Test func mountOptionsArePassedToBothNFS3Addresses() async {
         let share = Share(name: "Media", host: "primary", backupHost: "backup", exportPath: "/export",
-                          version: .v3, localLocks: true)
+                          version: .v3, localLocks: true, normalizeNames: true)
         let (controller, system, _) = fixture(share)
         system.failures["primary"] = .system(ENETUNREACH)
         await controller.connect(share.id)
         #expect(system.attempts.map(\.endpoint.host) == ["primary", "backup"])
         #expect(system.attempts.map(\.localLocks) == [true, true])
+        #expect(system.attempts.map(\.normalizeNames) == [true, true])
+    }
+
+    @Test func changingNameNormalizationRequiresDisconnect() async throws {
+        let share = makeShare()
+        let (controller, system, store) = fixture(share)
+        await controller.connect(share.id)
+        var edited = share
+        edited.normalizeNames = true
+
+        #expect(throws: ShareError.connected) { try controller.save(edited) }
+        #expect(store.value.shares == [share])
+        await controller.disconnect(share.id)
+
+        try controller.save(edited)
+        await controller.connect(edited.id)
+        #expect(system.attempts.map(\.normalizeNames) == [false, true])
     }
 
     @Test func backupIsUsedOnlyAfterRecognizedConnectionFailure() async throws {
@@ -592,6 +610,7 @@ private final class SystemDouble: MountSystem {
         let readOnly: Bool
         let interactive: Bool
         let localLocks: Bool
+        let normalizeNames: Bool
     }
 
     var volumes: [MountedShare] = []
@@ -626,9 +645,9 @@ private final class SystemDouble: MountSystem {
     }
 
     func mount(_ endpoint: Endpoint, version: NFSVersion, readOnly: Bool, interactive: Bool,
-               localLocks: Bool) async throws -> [String] {
+               localLocks: Bool, normalizeNames: Bool) async throws -> [String] {
         attempts.append(.init(endpoint: endpoint, version: version, readOnly: readOnly,
-                              interactive: interactive, localLocks: localLocks))
+                              interactive: interactive, localLocks: localLocks, normalizeNames: normalizeNames))
         if delayedHosts.contains(endpoint.host) {
             await withCheckedContinuation { pending[endpoint.host] = $0 }
         }
@@ -647,9 +666,10 @@ private final class SystemDouble: MountSystem {
         volumes.removeAll { $0 == volume }
     }
 
-    func testMount(_ endpoint: Endpoint, version: NFSVersion, localLocks: Bool) async throws -> NFSMountInfo? {
+    func testMount(_ endpoint: Endpoint, version: NFSVersion, localLocks: Bool,
+                   normalizeNames: Bool) async throws -> NFSMountInfo? {
         testAttempts.append(.init(endpoint: endpoint, version: version, readOnly: true,
-                                  interactive: false, localLocks: localLocks))
+                                  interactive: false, localLocks: localLocks, normalizeNames: normalizeNames))
         if delayedHosts.contains(endpoint.host) {
             await withCheckedContinuation { pending[endpoint.host] = $0 }
         }

@@ -112,6 +112,19 @@ struct SettingsView: View {
                     .accessibilityLabel("Local file locking")
                     .accessibilityHint("File locks apply only on this Mac.")
                 }
+                Toggle(isOn: Binding(
+                    get: { share.wrappedValue.usesNameNormalization },
+                    set: { share.wrappedValue.normalizeNames = $0 ? true : nil }
+                )) {
+                    VStack(alignment: .leading) {
+                        Text("Normalize file names (NFC)")
+                        Text("Normalizes file and folder names sent to the NFS server.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityLabel("Normalize file names (NFC)")
+                .accessibilityHint("Normalizes file and folder names sent to the NFS server.")
                 Toggle("Read-only", isOn: share.readOnly)
                 Toggle("Connect automatically", isOn: share.autoConnect)
             }

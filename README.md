@@ -45,6 +45,7 @@ Bağlı bir paylaşıma **Open in Finder** ile dönebilir, **Disconnect** ile ba
 
 - **Automatic** seçildiğinde macOS, NFS 4.1’den 3’e kadar desteklenen sürümleri dener. Sürüm elle de seçilebilir. **Read-only** paylaşımı salt okunur bağlar.
 - **Local file locking**, NFS 3’te dosya kilitlerini bu Mac ile sınırlar. İstemciler arası ortak kilitler için sunucu kilitlemesi kullanılır.
+- **Normalize file names (NFC)**, macOS’un NFS sunucusuna gönderdiği dosya ve klasör adlarını NFC biçimine dönüştürür. Varsayılan olarak kapalıdır. Bağlı bir paylaşımda ayarı değiştirmek için önce **Disconnect** ile ayırın, **Save Share** ile kaydedin ve yeniden bağlanın.
 - **Backup server**, birincil adres erişilemediğinde ve paylaşım bağlı olmadığında denenir.
 - **Connect automatically**, uygulama açıldığında, ağ değiştiğinde ve Mac uykudan uyandığında bağlantıyı kontrol eder. Constella’dan veya Finder’dan elle ayırma, paylaşım yeniden elle bağlanana kadar otomatik bağlantıyı durdurur.
 

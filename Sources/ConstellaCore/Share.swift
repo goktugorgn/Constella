@@ -33,10 +33,11 @@ public struct Share: Identifiable, Codable, Equatable, Sendable {
     public var readOnly: Bool
     public var autoConnect: Bool
     public var localLocks: Bool?
+    public var normalizeNames: Bool?
 
     public init(id: UUID = UUID(), name: String = "", host: String = "", backupHost: String = "",
                 exportPath: String = "", version: NFSVersion = .automatic, readOnly: Bool = false,
-                autoConnect: Bool = false, localLocks: Bool? = nil) {
+                autoConnect: Bool = false, localLocks: Bool? = nil, normalizeNames: Bool? = nil) {
         self.id = id
         self.name = name
         self.host = host
@@ -46,9 +47,11 @@ public struct Share: Identifiable, Codable, Equatable, Sendable {
         self.readOnly = readOnly
         self.autoConnect = autoConnect
         self.localLocks = localLocks
+        self.normalizeNames = normalizeNames
     }
 
     public var usesLocalLocks: Bool { version == .v3 && localLocks == true }
+    public var usesNameNormalization: Bool { normalizeNames == true }
 
     var endpoints: [Endpoint] {
         [host, backupHost].filter { !$0.isEmpty }.map { Endpoint(host: $0, path: exportPath) }
@@ -73,12 +76,13 @@ public struct Share: Identifiable, Codable, Equatable, Sendable {
         }
         share.exportPath = try Endpoint.normalize(path: exportPath)
         share.localLocks = share.usesLocalLocks ? true : nil
+        share.normalizeNames = share.usesNameNormalization ? true : nil
         return share
     }
 
     func connectionMatches(_ other: Share) -> Bool {
         endpoints == other.endpoints && readOnly == other.readOnly && version == other.version &&
-            usesLocalLocks == other.usesLocalLocks
+            usesLocalLocks == other.usesLocalLocks && usesNameNormalization == other.usesNameNormalization
     }
 }
 
@@ -121,13 +125,14 @@ public struct Endpoint: Hashable, Sendable {
         return "/" + components.joined(separator: "/")
     }
 
-    func url(version: NFSVersion, localLocks: Bool = false) throws -> URL {
+    func url(version: NFSVersion, localLocks: Bool = false, normalizeNames: Bool = false) throws -> URL {
         var components = URLComponents()
         components.scheme = "nfs"
         components.host = host.contains(":") ? "[\(host)]" : host
         components.path = path
         var options = "vers:\(version.mountOption)"
         if version == .v3 && localLocks { options += ",locallocks" }
+        if normalizeNames { options += ",nfc" }
         components.percentEncodedQuery = "options=\(options)"
         guard let url = components.url else { throw ShareError.invalidHost(host) }
         return url

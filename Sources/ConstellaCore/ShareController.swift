@@ -342,7 +342,8 @@ public final class ShareController: ObservableObject {
 
     private func mount(_ endpoint: Endpoint, share: Share, interactive: Bool) async throws {
         let paths = try await system.mount(endpoint, version: share.version, readOnly: share.readOnly,
-                                           interactive: interactive, localLocks: share.usesLocalLocks)
+                                           interactive: interactive, localLocks: share.usesLocalLocks,
+                                           normalizeNames: share.usesNameNormalization)
         guard reconcile() else { throw MountError.noVolume }
         if volumes[share.id] == nil, !paths.isEmpty {
             let mounts = try system.mountedShares()
@@ -358,7 +359,8 @@ public final class ShareController: ObservableObject {
 
     private func testMount(_ endpoint: Endpoint, for share: Share,
                            role: ShareConnectionDetails.AddressRole) async throws -> ShareConnectionTestResult {
-        let info = try await system.testMount(endpoint, version: share.version, localLocks: share.usesLocalLocks)
+        let info = try await system.testMount(endpoint, version: share.version, localLocks: share.usesLocalLocks,
+                                              normalizeNames: share.usesNameNormalization)
         let error = info?.isUnresponsive == true ? "macOS mounted the export, but the NFS server is not responding." : nil
         return .init(endpoint: endpoint, addressRole: role, mountInfo: info, error: error)
     }
