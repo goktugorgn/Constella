@@ -20,7 +20,7 @@ plutil -lint "$plist"
 network_description=$(plutil -extract NSLocalNetworkUsageDescription raw "$plist") || fail 'Missing local network usage description.'
 [[ -n "$network_description" ]] || fail 'Empty local network usage description.'
 
-resources="$bundle/Contents/Resources/Constella_ConstellaApp.bundle/Contents/Resources/Resources"
+resources="$bundle/Contents/Resources/GitHub"
 [[ -s "$resources/mark-github-16.svg" && -s "$resources/Octicons-LICENSE.txt" ]] ||
     fail 'Missing GitHub mark or its license.'
 

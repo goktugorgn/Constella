@@ -197,11 +197,9 @@ struct SettingsView: View {
     }
 
     private static let githubIcon: NSImage? = {
-        let packagedResources = Bundle.main.url(forResource: "Constella_ConstellaApp", withExtension: "bundle")
-            .flatMap { Bundle(url: $0) }
-        let resources = packagedResources ?? .module
-        guard let url = resources.url(forResource: "mark-github-16", withExtension: "svg",
-                                      subdirectory: "Resources") else { return nil }
+        let url = Bundle.main.url(forResource: "mark-github-16", withExtension: "svg", subdirectory: "GitHub") ??
+            Bundle.module.url(forResource: "mark-github-16", withExtension: "svg", subdirectory: "Resources")
+        guard let url else { return nil }
         return NSImage(contentsOf: url)
     }()
 
