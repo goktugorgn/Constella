@@ -5,6 +5,10 @@ public struct ShareSettings: Codable, Equatable, Sendable {
     public var paused: Set<UUID> = []
 
     public init() {}
+
+    public func shares(for fileProtocol: ShareProtocol) -> [Share] {
+        shares.filter { $0.connectionProtocol == fileProtocol }
+    }
 }
 
 @MainActor

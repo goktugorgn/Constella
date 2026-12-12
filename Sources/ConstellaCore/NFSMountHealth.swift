@@ -1,7 +1,6 @@
-import Dispatch
 import Foundation
 
-public struct NFSMountInfo: Equatable, Sendable {
+public struct NetworkMountInfo: Equatable, Sendable {
     public let isUnresponsive: Bool
     public let version: String?
     public let transport: String?
@@ -59,38 +58,21 @@ enum NFSMountHealth {
         }
     }
 
-    static func read(at mountPath: String? = nil) -> [MountedShare: NFSMountInfo]? {
-        let process = Process()
-        let output = Pipe()
-        process.executableURL = URL(filePath: "/usr/bin/nfsstat")
+    static func read(at mountPath: String? = nil) -> [MountedShare: NetworkMountInfo]? {
         // A dedicated test path distinguishes two mounts of the same export.
         // Normal health checks list all mounts without resolving their paths.
-        process.arguments = ["-f", "JSON", "-m"] + (mountPath.map { [$0] } ?? [])
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            return nil
-        }
-        let deadline = DispatchWorkItem {
-            if process.isRunning { process.terminate() }
-        }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3, execute: deadline)
-        let data = try? output.fileHandleForReading.readToEnd()
-        process.waitUntilExit()
-        deadline.cancel()
-        guard process.terminationStatus == 0, let data else { return nil }
+        let arguments = ["-f", "JSON", "-m"] + (mountPath.map { [$0] } ?? [])
+        guard let data = MountReportCommand.read("/usr/bin/nfsstat", arguments: arguments) else { return nil }
         return decode(data)
     }
 
-    static func decode(_ data: Data) -> [MountedShare: NFSMountInfo]? {
+    static func decode(_ data: Data) -> [MountedShare: NetworkMountInfo]? {
         guard let report = try? JSONDecoder().decode([String: Entry].self, from: data) else { return nil }
         return Dictionary(uniqueKeysWithValues: report.map { source, entry in
             let flags = entry.status?.flags ?? []
             let volume = MountedShare(path: entry.path, source: source)
             let unresponsive = flags.contains("not responding") || flags.contains("dead")
-            return (volume, NFSMountInfo(isUnresponsive: unresponsive, version: entry.parameters?.version,
+            return (volume, NetworkMountInfo(isUnresponsive: unresponsive, version: entry.parameters?.version,
                                          transport: entry.parameters?.transport))
         })
     }

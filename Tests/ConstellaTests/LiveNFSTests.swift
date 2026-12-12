@@ -7,6 +7,25 @@ private let environment = ProcessInfo.processInfo.environment
 @MainActor
 @Suite(.serialized)
 struct LiveNFSTests {
+    @Test(.enabled(if: environment["CONSTELLA_TEST_SMB_HOST"] != nil &&
+                    environment["CONSTELLA_TEST_SMB_SHARE"] != nil,
+                   "Set CONSTELLA_TEST_SMB_HOST and CONSTELLA_TEST_SMB_SHARE to a disposable share."))
+    func testsReadOnlySMBShareAndCleansUp() async throws {
+        let share = try Share(name: "SMB test", host: try #require(environment["CONSTELLA_TEST_SMB_HOST"]),
+                              exportPath: try #require(environment["CONSTELLA_TEST_SMB_SHARE"]),
+                              fileProtocol: .smb, smbUser: environment["CONSTELLA_TEST_SMB_USER"]).validated()
+        let endpoint = try #require(share.endpoints.first)
+        let before = Set(try MacMountSystem.snapshot())
+        try #require(!before.contains { $0.endpoint?.matches(endpoint) == true }, "Use an unmounted test share.")
+        let info = try await MacMountSystem().testMount(
+            endpoint, version: .automatic, localLocks: false, smbUser: share.smbUser,
+            forceSMBSignIn: environment["CONSTELLA_TEST_SMB_FORCE_SIGN_IN"] == "1"
+        )
+        #expect(info?.version != nil)
+        let after = Set(try MacMountSystem.snapshot())
+        #expect(!after.subtracting(before).contains { $0.path.hasPrefix(MacMountSystem.testMountPrefix) })
+    }
+
     @Test func failedLocalNetFSTestRemovesItsTemporaryMountPoint() async throws {
         let prefix = MacMountSystem.testMountPrefix
         let parent = URL(filePath: prefix).deletingLastPathComponent()

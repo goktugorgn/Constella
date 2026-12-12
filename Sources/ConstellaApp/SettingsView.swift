@@ -17,20 +17,28 @@ struct SettingsView: View {
                     editor(binding)
                 } else {
                     ContentUnavailableView("No Share Selected", systemImage: "externaldrive",
-                                           description: Text("Add an NFS share to get started."))
+                                           description: Text("Add an NFS or SMB share to get started."))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .disabled(state.isBrowsingSMB)
             Divider()
             loginControls
         }
-        .frame(width: 670, height: 480)
+        .frame(width: 710, height: 490)
         .onAppear { state.loginStatus = SMAppService.mainApp.status }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didActivateApplicationNotification)) { _ in
             state.loginStatus = SMAppService.mainApp.status
         }
-        .sheet(item: $state.connectionTest) { share in
-            ConnectionTestSheet(share: share, controller: controller)
+        .sheet(item: $state.connectionTest) { request in
+            ConnectionTestSheet(request: request, controller: controller)
+        }
+        .confirmationDialog("Use a Mounted Share", isPresented: $state.chooseBrowsedShare, titleVisibility: .visible) {
+            ForEach(state.browsedShares, id: \.self) { endpoint in
+                Button(endpoint.path) { useBrowsedShare(endpoint) }
+            }
+        } message: {
+            Text("Choose which share to put in this form. Volumes selected in the macOS window stay mounted.")
         }
         .alert("Constella Settings", isPresented: Binding(
             get: { state.error != nil },
@@ -43,9 +51,25 @@ struct SettingsView: View {
     private var sidebar: some View {
         VStack(spacing: 0) {
             List(selection: $state.selection) {
-                ForEach(controller.settings.shares) { share in
-                    Label(share.name, systemImage: "externaldrive")
-                        .tag(share.id)
+                ForEach(ShareProtocol.allCases, id: \.self) { fileProtocol in
+                    let shares = controller.settings.shares(for: fileProtocol)
+                    if !shares.isEmpty {
+                        Section(fileProtocol.title) {
+                            ForEach(shares) { share in
+                                HStack(spacing: 8) {
+                                    Label(share.name, systemImage: "externaldrive")
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    Text(controller.protocolLabel(for: share))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize()
+                                }
+                                .accessibilityElement(children: .combine)
+                                .tag(share.id)
+                            }
+                        }
+                    }
                 }
             }
             .listStyle(.sidebar)
@@ -82,49 +106,67 @@ struct SettingsView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
-        .frame(width: 190)
+        .frame(width: 226)
     }
 
     private func editor(_ share: Binding<Share>) -> some View {
-        Form {
+        let draft = share.wrappedValue
+        let fileProtocol = draft.connectionProtocol
+        let isSavedSMBShare = controller.settings.shares.contains {
+            $0.id == draft.id && $0.connectionProtocol == .smb
+        }
+        return Form {
             Section("Share") {
                 TextField("Name", text: share.name, prompt: Text("Media"))
+                Picker("Protocol", selection: Binding(
+                    get: { share.wrappedValue.connectionProtocol },
+                    set: { share.wrappedValue.fileProtocol = $0 }
+                )) {
+                    ForEach(ShareProtocol.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
                 TextField("Server", text: share.host, prompt: Text("nas.example.net"))
                 TextField("Backup server", text: share.backupHost, prompt: Text("Optional"))
-                TextField("Export path", text: share.exportPath, prompt: Text("/exports/media"))
-            }
-            Section("Connection") {
-                Picker("Protocol", selection: share.version) {
-                    ForEach(NFSVersion.allCases, id: \.self) { version in Text(version.title).tag(version) }
-                }
-                if share.version.wrappedValue == .v3 {
-                    Toggle(isOn: Binding(
-                        get: { share.wrappedValue.usesLocalLocks },
-                        set: { share.wrappedValue.localLocks = $0 ? true : nil }
-                    )) {
-                        VStack(alignment: .leading) {
-                            Text("Local file locking")
-                            Text("File locks apply only on this Mac.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                if fileProtocol == .nfs {
+                    TextField("Export path", text: share.exportPath, prompt: Text("/exports/media"))
+                } else {
+                    LabeledContent("Share name") {
+                        HStack(spacing: 8) {
+                            TextField("Share name", text: share.exportPath, prompt: Text("Media"))
+                                .labelsHidden()
+                                .multilineTextAlignment(.trailing)
+                            Button("Browse & Mount…") { browseSMBShares(share.wrappedValue) }
+                                .fixedSize(horizontal: true, vertical: false)
+                                .disabled(share.host.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                .help("Choose and mount an SMB share using the macOS volume picker.")
                         }
                     }
-                    .accessibilityLabel("Local file locking")
-                    .accessibilityHint("File locks apply only on this Mac.")
-                }
-                Toggle(isOn: Binding(
-                    get: { share.wrappedValue.usesNameNormalization },
-                    set: { share.wrappedValue.normalizeNames = $0 ? true : nil }
-                )) {
-                    VStack(alignment: .leading) {
-                        Text("Normalize file names (NFC)")
-                        Text("Normalizes file and folder names sent to the NFS server.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    TextField("Preferred account", text: Binding(
+                        get: { share.wrappedValue.smbUser ?? "" },
+                        set: { share.wrappedValue.smbUser = $0 }
+                    ), prompt: Text("Automatic"))
+                    .help("Leave blank to let macOS choose a saved account, or enter the account to prefer.")
+                    LabeledContent("Authentication") {
+                        HStack(spacing: 8) {
+                            Label("macOS Keychain", systemImage: "key")
+                                .foregroundStyle(.secondary)
+                            Button(isSavedSMBShare ? "Sign In Again…" : "Sign In…") {
+                                state.connectionTest = ConnectionTestRequest(share: share.wrappedValue,
+                                                                             forceSMBSignIn: true)
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+                            .disabled(share.host.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                      share.exportPath.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .help("Open the macOS sign-in window. You can save the password in Keychain there.")
+                        }
+                    }
+                    if state.isBrowsingSMB {
+                        ProgressView("Waiting for the macOS volume picker…")
+                            .controlSize(.small)
                     }
                 }
-                .accessibilityLabel("Normalize file names (NFC)")
-                .accessibilityHint("Normalizes file and folder names sent to the NFS server.")
+            }
+            Section("Connection") {
+                if fileProtocol == .nfs { nfsOptions(share) }
                 Toggle("Read-only", isOn: share.readOnly)
                 Toggle("Connect automatically", isOn: share.autoConnect)
             }
@@ -138,7 +180,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             HStack {
-                Button("Test Connection") { state.connectionTest = share.wrappedValue }
+                Button("Test Connection") { state.connectionTest = ConnectionTestRequest(share: share.wrappedValue) }
                 Spacer()
                 if state.savedShare == share.wrappedValue {
                     Label {
@@ -146,6 +188,9 @@ struct SettingsView: View {
                     } icon: {
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                     }
+                } else if state.mountedDraft == share.wrappedValue {
+                    Label("Share mounted", systemImage: "checkmark.circle")
+                        .foregroundStyle(.secondary)
                 }
                 Button("Save Share") {
                     let proposed = share.wrappedValue
@@ -164,6 +209,70 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func browseSMBShares(_ draft: Share) {
+        state.isBrowsingSMB = true
+        Task {
+            defer { state.isBrowsingSMB = false }
+            do {
+                let endpoints = try await controller.browseSMBShares(draft)
+                guard state.draft?.id == draft.id else { return }
+                if endpoints.count == 1, let endpoint = endpoints.first {
+                    useBrowsedShare(endpoint)
+                } else if !endpoints.isEmpty {
+                    state.browsedShares = endpoints
+                    state.chooseBrowsedShare = true
+                }
+            } catch {
+                state.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func useBrowsedShare(_ endpoint: Endpoint) {
+        guard var draft = state.draft else { return }
+        draft.host = endpoint.host
+        draft.exportPath = endpoint.path
+        if draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { draft.name = endpoint.path }
+        state.draft = draft
+        state.savedShare = nil
+        state.mountedDraft = draft
+    }
+
+    @ViewBuilder
+    private func nfsOptions(_ share: Binding<Share>) -> some View {
+        Picker("NFS version", selection: share.version) {
+            ForEach(NFSVersion.allCases, id: \.self) { version in Text(version.title).tag(version) }
+        }
+        if share.version.wrappedValue == .v3 {
+            Toggle(isOn: Binding(
+                get: { share.wrappedValue.usesLocalLocks },
+                set: { share.wrappedValue.localLocks = $0 ? true : nil }
+            )) {
+                VStack(alignment: .leading) {
+                    Text("Local file locking")
+                    Text("File locks apply only on this Mac.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityLabel("Local file locking")
+            .accessibilityHint("File locks apply only on this Mac.")
+        }
+        Toggle(isOn: Binding(
+            get: { share.wrappedValue.usesNameNormalization },
+            set: { share.wrappedValue.normalizeNames = $0 ? true : nil }
+        )) {
+            VStack(alignment: .leading) {
+                Text("Normalize file names (NFC)")
+                Text("Normalizes file and folder names sent to the NFS server.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityLabel("Normalize file names (NFC)")
+        .accessibilityHint("Normalizes file and folder names sent to the NFS server.")
     }
 
     private var loginControls: some View {
@@ -249,17 +358,28 @@ struct SettingsView: View {
 private final class SettingsState: ObservableObject {
     @Published var selection: UUID?
     @Published var draft: Share?
-    @Published var connectionTest: Share?
+    @Published var connectionTest: ConnectionTestRequest?
     @Published var savedShare: Share?
+    @Published var mountedDraft: Share?
     @Published var error: String?
     @Published var loginStatus = SMAppService.mainApp.status
+    @Published var isBrowsingSMB = false
+    @Published var chooseBrowsedShare = false
+    var browsedShares: [Endpoint] = []
+}
+
+private struct ConnectionTestRequest: Identifiable {
+    let share: Share
+    var forceSMBSignIn = false
+    var id: UUID { share.id }
 }
 
 private struct ConnectionTestSheet: View {
-    let share: Share
+    let request: ConnectionTestRequest
     let controller: ShareController
     @Environment(\.dismiss) private var dismiss
     @StateObject private var state = ConnectionTestState()
+    private var share: Share { request.share }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -279,7 +399,15 @@ private struct ConnectionTestSheet: View {
             } else {
                 HStack(spacing: 12) {
                     ProgressView().controlSize(.small)
-                    Text("Testing NFS Connection…").font(.headline)
+                    VStack(alignment: .leading, spacing: 4) {
+                        if request.forceSMBSignIn {
+                            Text("Waiting for macOS Sign-In…").font(.headline)
+                            Text("To reuse the account later, choose to save the password in Keychain in the macOS dialog.")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("Testing \(share.connectionProtocol.title) Connection…").font(.headline)
+                        }
+                    }
                 }
             }
         }
@@ -289,7 +417,7 @@ private struct ConnectionTestSheet: View {
         .task {
             guard state.result == nil else { return }
             do {
-                state.result = .success(try await controller.testConnection(share))
+                state.result = .success(try await controller.testConnection(share, forceSMBSignIn: request.forceSMBSignIn))
             } catch {
                 state.result = .failure(error)
             }
@@ -314,10 +442,10 @@ private struct ConnectionTestSheet: View {
         let role = test.addressRole == .primary ? "Primary" : "Backup"
         return Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 7) {
             detail("Server", "\(test.endpoint.host) (\(role))")
-            detail("Export path", test.endpoint.path)
-            detail("Requested protocol", share.version.title)
+            detail(share.connectionProtocol == .nfs ? "Export path" : "Share name", test.endpoint.path)
+            detail("Requested protocol", share.protocolLabel)
             if test.error == nil || test.mountInfo != nil {
-                detail("NFS version", test.mountInfo?.version ?? "Unavailable")
+                detail("\(share.connectionProtocol.title) version", test.mountInfo?.version ?? "Unavailable")
                 if let transport = test.mountInfo?.transport { detail("Transport", transport) }
                 detail("Test access", "Read-only")
             }

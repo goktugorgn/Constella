@@ -24,9 +24,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             image.isTemplate = true
             statusItem.button?.image = image
         } else {
-            statusItem.button?.title = "NFS"
+            statusItem.button?.title = "Constella"
         }
-        statusItem.button?.toolTip = "Constella NFS"
+        statusItem.button?.toolTip = "Constella"
         menu.delegate = self
         menu.autoenablesItems = false
         statusItem.menu = menu
@@ -105,46 +105,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func rebuildMenu() {
         menu.removeAllItems()
         if controller.settings.shares.isEmpty {
-            menu.addItem(disabledItem("No NFS shares"))
+            menu.addItem(disabledItem("No shares"))
         }
 
-        for share in controller.settings.shares {
-            let status = controller.statuses[share.id] ?? .disconnected
-            let row = NSMenuItem(title: "\(share.name) — \(label(for: status))", action: nil, keyEquivalent: "")
-            let actions = NSMenu()
-            actions.autoenablesItems = false
-            switch status {
-            case .mounted, .unreachable:
-                let open = item("Open in Finder", #selector(openInFinder(_:)), id: share.id)
-                if case .unreachable = status { open.isEnabled = false }
-                actions.addItem(open)
-                actions.addItem(item("Disconnect", #selector(disconnect(_:)), id: share.id))
-                if controller.forceDisconnectCandidate(for: share.id) != nil {
-                    actions.addItem(item("Force Disconnect…", #selector(forceDisconnect(_:)), id: share.id))
-                }
-            case .connecting, .disconnecting:
-                actions.addItem(disabledItem(label(for: status)))
-            case .disconnected, .paused, .failed:
-                let connect = item("Connect", #selector(connect(_:)), id: share.id)
-                let connectAndOpen = item("Connect and Open in Finder", #selector(connectAndOpenInFinder(_:)), id: share.id)
-                let canConnect = controller.canConnect(share.id)
-                connect.isEnabled = canConnect
-                connectAndOpen.isEnabled = canConnect
-                actions.addItem(connect)
-                actions.addItem(connectAndOpen)
-            }
-            if let details = connectionDetailsItem(for: share.id) {
-                actions.addItem(.separator())
-                actions.addItem(details)
-            }
-            if let error = controller.lastError(for: share.id) {
-                let message = disabledItem(error)
-                message.toolTip = error
-                actions.addItem(.separator())
-                actions.addItem(message)
-            }
-            row.submenu = actions
-            menu.addItem(row)
+        for fileProtocol in ShareProtocol.allCases {
+            let shares = controller.settings.shares(for: fileProtocol)
+            guard !shares.isEmpty else { continue }
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            menu.addItem(.sectionHeader(title: fileProtocol.title))
+            shares.forEach { menu.addItem(shareMenuItem(for: $0)) }
         }
 
         if let error = controller.storageError ?? controller.systemError {
@@ -158,9 +127,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Quit Constella", #selector(quit), key: "q"))
     }
 
-    private func connectionDetailsItem(for id: UUID) -> NSMenuItem? {
-        let details = controller.connectionDetails(for: id)
-        let attempt = controller.lastConnectionAttempt(for: id)
+    private func shareMenuItem(for share: Share) -> NSMenuItem {
+        let status = controller.statuses[share.id] ?? .disconnected
+        let row = NSMenuItem(title: "\(share.name) · \(controller.protocolLabel(for: share)) — \(label(for: status))", action: nil, keyEquivalent: "")
+        let actions = NSMenu()
+        actions.autoenablesItems = false
+        switch status {
+        case .mounted, .unreachable:
+            let open = item("Open in Finder", #selector(openInFinder(_:)), id: share.id)
+            if case .unreachable = status { open.isEnabled = false }
+            actions.addItem(open)
+            actions.addItem(item("Disconnect", #selector(disconnect(_:)), id: share.id))
+            if controller.forceDisconnectCandidate(for: share.id) != nil {
+                actions.addItem(item("Force Disconnect…", #selector(forceDisconnect(_:)), id: share.id))
+            }
+        case .connecting, .disconnecting:
+            actions.addItem(disabledItem(label(for: status)))
+        case .disconnected, .paused, .failed:
+            let connect = item("Connect", #selector(connect(_:)), id: share.id)
+            let connectAndOpen = item("Connect and Open in Finder", #selector(connectAndOpenInFinder(_:)), id: share.id)
+            let canConnect = controller.canConnect(share.id)
+            connect.isEnabled = canConnect
+            connectAndOpen.isEnabled = canConnect
+            actions.addItem(connect)
+            actions.addItem(connectAndOpen)
+        }
+        if let details = connectionDetailsItem(for: share) {
+            actions.addItem(.separator())
+            actions.addItem(details)
+        }
+        if let error = controller.lastError(for: share.id) {
+            let message = disabledItem(error)
+            message.toolTip = error
+            actions.addItem(.separator())
+            actions.addItem(message)
+        }
+        row.submenu = actions
+        return row
+    }
+
+    private func connectionDetailsItem(for share: Share) -> NSMenuItem? {
+        let details = controller.connectionDetails(for: share.id)
+        let attempt = controller.lastConnectionAttempt(for: share.id)
         guard details != nil || attempt != nil else { return nil }
 
         let submenu = NSMenu()
@@ -174,7 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             submenu.addItem(disabledItem("Server: \(address)"))
             submenu.addItem(disabledItem("Mount path: \(details.path)"))
-            submenu.addItem(disabledItem("NFS version: \(details.nfsVersion ?? "Unavailable")"))
+            submenu.addItem(disabledItem("\(share.connectionProtocol.title) version: \(details.negotiatedVersion ?? "Unavailable")"))
         }
         if let attempt {
             let date = attempt.finishedAt.formatted(date: .abbreviated, time: .standard)

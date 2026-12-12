@@ -25,7 +25,7 @@ public struct ShareConnectionDetails {
     public let server: String
     public let addressRole: AddressRole?
     public let path: String
-    public let nfsVersion: String?
+    public let negotiatedVersion: String?
 }
 
 public struct ShareConnectionAttempt {
@@ -36,7 +36,7 @@ public struct ShareConnectionAttempt {
 public struct ShareConnectionTestResult: Sendable {
     public let endpoint: Endpoint
     public let addressRole: ShareConnectionDetails.AddressRole
-    public let mountInfo: NFSMountInfo?
+    public let mountInfo: NetworkMountInfo?
     public let error: String?
 }
 
@@ -59,10 +59,11 @@ public final class ShareController: ObservableObject {
     private var connectionTasks: [UUID: Task<String?, Never>] = [:]
     private var operations: Set<UUID> = []
     private var testedShare: Share?
+    private var browsingSMBHost: String?
     private var uncertain: Set<UUID> = []
     private var probeRecords: [UUID: UUID] = [:]
     private var unreachable: Set<UUID> = []
-    private var mountInfo: [MountedShare: NFSMountInfo] = [:]
+    @Published private var mountInfo: [MountedShare: NetworkMountInfo] = [:]
     private var mountGeneration = UUID()
     private var mountInfoCheckRunning = false
     private var ejectIntents: [UUID: Date] = [:]
@@ -99,9 +100,8 @@ public final class ShareController: ObservableObject {
                 guard !connectionChanged else { throw ShareError.connected }
             }
         }
-        let endpoints = Set(share.endpoints)
         guard !updated.shares.contains(where: {
-            $0.id != share.id && !endpoints.isDisjoint(with: $0.endpoints)
+            $0.id != share.id && sharesOverlap($0, share)
         }) else { throw ShareError.duplicate }
 
         if let existing {
@@ -148,12 +148,16 @@ public final class ShareController: ObservableObject {
         return path
     }
 
-    public func testConnection(_ input: Share) async throws -> ShareConnectionTestResult {
+    public func testConnection(_ input: Share, forceSMBSignIn: Bool = false) async throws -> ShareConnectionTestResult {
+        if input.connectionProtocol == .smb, input.exportPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw ShareError.smbShareRequired
+        }
         let share = try input.validatedConnection()
+        let requestSignIn = forceSMBSignIn && share.connectionProtocol == .smb
         let endpoints = share.endpoints
-        let primary = Endpoint(host: share.host, path: share.exportPath)
+        let primary = endpoints[0]
         let relatedIDs = settings.shares.filter { sharesOverlap($0, share) }.map(\.id) + [share.id]
-        guard testedShare == nil, relatedIDs.allSatisfy({
+        guard testedShare == nil, !isBeingBrowsed(share), relatedIDs.allSatisfy({
             !operations.contains($0) && !uncertain.contains($0) && connectionTasks[$0] == nil
         }) else { throw ShareError.busy }
         testedShare = share
@@ -165,16 +169,18 @@ public final class ShareController: ObservableObject {
         }
 
         do {
-            return try await testMount(primary, for: share, role: .primary)
+            return try await testMount(primary, for: share, role: .primary, forceSMBSignIn: requestSignIn)
         } catch {
-            guard let error = error as? MountError,
+            guard !requestSignIn, let error = error as? MountError,
                   endpoints.count == 2, await shouldTryBackup(after: error, primary: primary),
                   let mounts = try? system.mountedShares(),
                   !relatedIDs.contains(where: { id in volumes[id].map(mounts.contains) == true }),
-                  !mounts.contains(where: { $0.endpoint.map(endpoints.contains) == true })
+                  !mounts.contains(where: { mount in
+                      mount.endpoint.map { endpoint in endpoints.contains(where: endpoint.matches) } == true
+                  })
             else {
                 return .init(endpoint: primary, addressRole: .primary, mountInfo: nil,
-                             error: error.localizedDescription)
+                             error: errorMessage(error, for: share))
             }
         }
 
@@ -183,14 +189,58 @@ public final class ShareController: ObservableObject {
             return try await testMount(backup, for: share, role: .backup)
         } catch {
             return .init(endpoint: backup, addressRole: .backup, mountInfo: nil,
-                         error: error.localizedDescription)
+                         error: errorMessage(error, for: share))
+        }
+    }
+
+    public func browseSMBShares(_ input: Share) async throws -> [Endpoint] {
+        let host = try Endpoint.normalize(host: input.host)
+        var share = input
+        share.host = host
+        share.fileProtocol = .smb
+        share.smbUser = try Share.normalizeSMBUser(input.smbUser)
+        let related = settings.shares.filter {
+            $0.connectionProtocol == .smb && $0.endpoints.contains { $0.host == host }
+        }
+        guard browsingSMBHost == nil,
+              testedShare?.endpoints.contains(where: { $0.fileProtocol == .smb && $0.host == host }) != true,
+              !related.contains(where: {
+                  operations.contains($0.id) || connectionTasks[$0.id] != nil || uncertain.contains($0.id)
+              }) else { throw ShareError.busy }
+        browsingSMBHost = host
+        var keepReservation = false
+        defer {
+            if !keepReservation { browsingSMBHost = nil }
+            refresh()
+        }
+        do {
+            // A server-only URL tells NetFS to show macOS's native volume chooser.
+            let server = Endpoint(host: host, path: "", fileProtocol: .smb)
+            let paths = try await system.mount(server, version: .automatic, readOnly: share.readOnly,
+                                               interactive: true, localLocks: false, normalizeNames: false,
+                                               smbUser: share.smbUser)
+            let mounted = try system.mountedShares()
+            let selected = paths.compactMap { path in
+                mounted.first { $0.path == path && $0.accepts(share) }?.endpoint
+            }
+            let endpoints = selected.reduce(into: [Endpoint]()) { unique, candidate in
+                if !unique.contains(where: candidate.matches) { unique.append(candidate) }
+            }
+            guard !endpoints.isEmpty else { throw MountError.noVolume }
+            return endpoints
+        } catch let error as MountError {
+            if error.isUserCancelled { return [] }
+            keepReservation = error.isStillRunning
+            throw SMBBrowseError(message: error.description(for: .smb))
         }
     }
 
     @discardableResult
     public func disconnect(_ id: UUID, forceIfMatching expected: MountedShare? = nil) async -> String? {
         guard !operations.contains(id) else { return ShareError.busy.localizedDescription }
-        guard !isBeingTested(id) else { return ShareError.busy.localizedDescription }
+        guard !isBeingTested(id), settings.shares.first(where: { $0.id == id }).map(isBeingBrowsed) != true else {
+            return ShareError.busy.localizedDescription
+        }
         guard reconcile() else { return ShareError.unknownMountState.localizedDescription }
         guard let volume = volumes[id] else { return nil }
         if let expected, expected != volume { return MountError.volumeChanged.localizedDescription }
@@ -241,7 +291,7 @@ public final class ShareController: ObservableObject {
         let timestamp = now()
         for share in settings.shares {
             let id = share.id
-            guard !operations.contains(id), !isBeingTested(id) else { continue }
+            guard !operations.contains(id), !isBeingTested(id), !isBeingBrowsed(share) else { continue }
             if let volume = volumes[id] {
                 probe(volume, for: share)
             } else if share.autoConnect && !settings.paused.contains(id) && !uncertain.contains(id) &&
@@ -254,7 +304,10 @@ public final class ShareController: ObservableObject {
 
     public func volumePath(for id: UUID) -> String? { volumes[id]?.path }
     public func lastError(for id: UUID) -> String? { errors[id] }
-    public func canConnect(_ id: UUID) -> Bool { !uncertain.contains(id) && systemError == nil }
+    public func canConnect(_ id: UUID) -> Bool {
+        !uncertain.contains(id) && systemError == nil &&
+            settings.shares.first(where: { $0.id == id }).map(isBeingBrowsed) != true
+    }
     public func lastConnectionAttempt(for id: UUID) -> ShareConnectionAttempt? { connectionAttempts[id] }
 
     public func connectionDetails(for id: UUID) -> ShareConnectionDetails? {
@@ -267,8 +320,15 @@ public final class ShareController: ObservableObject {
         case share.backupHost where !share.backupHost.isEmpty: addressRole = .backup
         default: addressRole = nil
         }
-        return ShareConnectionDetails(server: source?.host ?? volume.source, addressRole: addressRole,
-                                      path: volume.path, nfsVersion: mountInfo[volume]?.version)
+        return ShareConnectionDetails(server: source?.host ?? host ?? share.host, addressRole: addressRole,
+                                      path: volume.path, negotiatedVersion: mountInfo[volume]?.version)
+    }
+
+    public func protocolLabel(for share: Share) -> String {
+        if let volume = volumes[share.id], let version = mountInfo[volume]?.version {
+            return "\(share.connectionProtocol.title) \(version)"
+        }
+        return share.protocolLabel
     }
 
     @discardableResult
@@ -285,7 +345,7 @@ public final class ShareController: ObservableObject {
 
     private func performConnection(_ id: UUID, interactive: Bool) async -> String? {
         guard !operations.contains(id), !uncertain.contains(id), reconcile(),
-              let share = settings.shares.first(where: { $0.id == id }) else { return nil }
+              let share = settings.shares.first(where: { $0.id == id }), !isBeingBrowsed(share) else { return nil }
         if let volume = volumes[id] {
             return interactive && statuses[id] == .mounted(volume.path) ? volume.path : nil
         }
@@ -321,7 +381,7 @@ public final class ShareController: ObservableObject {
                 uncertain.insert(id)
             }
             if !reconcile() || volumes[id] == nil {
-                errors[id] = error.localizedDescription
+                errors[id] = errorMessage(error, for: share)
             }
         }
         let connectionError = errors[id]
@@ -343,12 +403,14 @@ public final class ShareController: ObservableObject {
     private func mount(_ endpoint: Endpoint, share: Share, interactive: Bool) async throws {
         let paths = try await system.mount(endpoint, version: share.version, readOnly: share.readOnly,
                                            interactive: interactive, localLocks: share.usesLocalLocks,
-                                           normalizeNames: share.usesNameNormalization)
+                                           normalizeNames: share.usesNameNormalization, smbUser: share.smbUser)
         guard reconcile() else { throw MountError.noVolume }
         if volumes[share.id] == nil, !paths.isEmpty {
             let mounts = try system.mountedShares()
             let assigned = Set(volumes.values.map(\.path))
-            if let volume = mounts.first(where: { paths.contains($0.path) && !assigned.contains($0.path) }) {
+            if let volume = mounts.first(where: {
+                paths.contains($0.path) && !assigned.contains($0.path) && $0.accepts(share)
+            }) {
                 volumes[share.id] = volume
                 mountEndpoints[share.id] = endpoint
                 mountGeneration = UUID()
@@ -358,16 +420,25 @@ public final class ShareController: ObservableObject {
     }
 
     private func testMount(_ endpoint: Endpoint, for share: Share,
-                           role: ShareConnectionDetails.AddressRole) async throws -> ShareConnectionTestResult {
+                           role: ShareConnectionDetails.AddressRole,
+                           forceSMBSignIn: Bool = false) async throws -> ShareConnectionTestResult {
         let info = try await system.testMount(endpoint, version: share.version, localLocks: share.usesLocalLocks,
-                                              normalizeNames: share.usesNameNormalization)
+                                              normalizeNames: share.usesNameNormalization, smbUser: share.smbUser,
+                                              forceSMBSignIn: forceSMBSignIn)
         let error = info?.isUnresponsive == true ? "macOS mounted the export, but the NFS server is not responding." : nil
         return .init(endpoint: endpoint, addressRole: role, mountInfo: info, error: error)
+    }
+
+    private func errorMessage(_ error: Error, for share: Share) -> String {
+        (error as? MountError)?.description(for: share.connectionProtocol) ?? error.localizedDescription
     }
 
     private func shouldTryBackup(after error: MountError, primary: Endpoint) async -> Bool {
         guard error.mayTryBackup else { return false }
         if error.needsReachabilityCheck { return await !system.isReachable(primary) }
+        if primary.fileProtocol == .smb, case .system(ETIMEDOUT) = error {
+            return await !system.isReachable(primary)
+        }
         return true
     }
 
@@ -378,8 +449,13 @@ public final class ShareController: ObservableObject {
         }
     }
 
+    private func isBeingBrowsed(_ share: Share) -> Bool {
+        guard share.connectionProtocol == .smb, let browsingSMBHost else { return false }
+        return share.endpoints.contains { $0.host == browsingSMBHost }
+    }
+
     private func sharesOverlap(_ lhs: Share, _ rhs: Share) -> Bool {
-        lhs.id == rhs.id || !Set(lhs.endpoints).isDisjoint(with: rhs.endpoints)
+        lhs.id == rhs.id || lhs.endpoints.contains { endpoint in rhs.endpoints.contains(where: endpoint.matches) }
     }
 
     private func probe(_ volume: MountedShare, for share: Share) {
@@ -401,10 +477,12 @@ public final class ShareController: ObservableObject {
 
     private func refreshMountInfo() {
         guard testedShare == nil, !mountInfoCheckRunning, !volumes.isEmpty else { return }
+        let candidates = volumes.values.filter { $0.fileProtocol == .nfs || mountInfo[$0] == nil }
+        guard !candidates.isEmpty else { return }
         let generation = mountGeneration
         mountInfoCheckRunning = true
         Task {
-            let reported = await system.mountInfo()
+            let reported = await system.mountInfo(for: candidates)
             mountInfoCheckRunning = false
             guard generation == mountGeneration else {
                 refreshMountInfo()
@@ -412,7 +490,9 @@ public final class ShareController: ObservableObject {
             }
             guard let reported else { return }
             let mounted = Set(volumes.values)
-            mountInfo = reported.filter { mounted.contains($0.key) }
+            var updated = mountInfo.filter { $0.key.fileProtocol == .smb && mounted.contains($0.key) }
+            updated.merge(reported.filter { mounted.contains($0.key) }) { _, new in new }
+            if mountInfo != updated { mountInfo = updated }
             publish()
         }
     }
@@ -442,8 +522,9 @@ public final class ShareController: ObservableObject {
                 hold(id)
             } else {
                 matched[id] = mounts.first {
-                    guard !usedPaths.contains($0.path), let endpoint = $0.endpoint else { return false }
-                    return share.endpoints.contains(endpoint)
+                    guard !usedPaths.contains($0.path), let endpoint = $0.endpoint,
+                          $0.accepts(share) else { return false }
+                    return share.endpoints.contains(where: endpoint.matches)
                 }
             }
             if let match = matched[id] {
@@ -531,4 +612,9 @@ public final class ShareController: ObservableObject {
         if statuses != updated { statuses = updated }
         events.forEach(connectionEventSubject.send)
     }
+}
+
+private struct SMBBrowseError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
 }

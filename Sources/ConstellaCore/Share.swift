@@ -1,6 +1,13 @@
 import Darwin
 import Foundation
 
+public enum ShareProtocol: String, CaseIterable, Codable, Sendable {
+    case nfs, smb
+
+    public var title: String { rawValue.uppercased() }
+    var port: UInt16 { self == .nfs ? 2049 : 445 }
+}
+
 public enum NFSVersion: String, CaseIterable, Codable, Sendable {
     case automatic, v41, v40, v3
 
@@ -34,10 +41,13 @@ public struct Share: Identifiable, Codable, Equatable, Sendable {
     public var autoConnect: Bool
     public var localLocks: Bool?
     public var normalizeNames: Bool?
+    public var fileProtocol: ShareProtocol?
+    public var smbUser: String?
 
     public init(id: UUID = UUID(), name: String = "", host: String = "", backupHost: String = "",
                 exportPath: String = "", version: NFSVersion = .automatic, readOnly: Bool = false,
-                autoConnect: Bool = false, localLocks: Bool? = nil, normalizeNames: Bool? = nil) {
+                autoConnect: Bool = false, localLocks: Bool? = nil, normalizeNames: Bool? = nil,
+                fileProtocol: ShareProtocol? = nil, smbUser: String? = nil) {
         self.id = id
         self.name = name
         self.host = host
@@ -48,13 +58,25 @@ public struct Share: Identifiable, Codable, Equatable, Sendable {
         self.autoConnect = autoConnect
         self.localLocks = localLocks
         self.normalizeNames = normalizeNames
+        self.fileProtocol = fileProtocol
+        self.smbUser = smbUser
     }
 
-    public var usesLocalLocks: Bool { version == .v3 && localLocks == true }
-    public var usesNameNormalization: Bool { normalizeNames == true }
+    public var connectionProtocol: ShareProtocol { fileProtocol ?? .nfs }
+    public var usesLocalLocks: Bool { connectionProtocol == .nfs && version == .v3 && localLocks == true }
+    public var usesNameNormalization: Bool { connectionProtocol == .nfs && normalizeNames == true }
+
+    public var protocolLabel: String {
+        switch connectionProtocol {
+        case .nfs: version == .automatic ? "NFS Auto" : version.title
+        case .smb: "SMB"
+        }
+    }
 
     var endpoints: [Endpoint] {
-        [host, backupHost].filter { !$0.isEmpty }.map { Endpoint(host: $0, path: exportPath) }
+        [host, backupHost].filter { !$0.isEmpty }.map {
+            Endpoint(host: $0, path: exportPath, fileProtocol: connectionProtocol)
+        }
     }
 
     public func validated() throws -> Share {
@@ -74,14 +96,30 @@ public struct Share: Identifiable, Codable, Equatable, Sendable {
             share.backupHost = try Endpoint.normalize(host: backupHost)
             guard share.backupHost != share.host else { throw ShareError.identicalHosts }
         }
-        share.exportPath = try Endpoint.normalize(path: exportPath)
+        if share.connectionProtocol == .smb {
+            share.exportPath = try Endpoint.normalizeSMBShare(exportPath)
+            share.smbUser = try Self.normalizeSMBUser(smbUser)
+            share.version = .automatic
+        } else {
+            share.exportPath = try Endpoint.normalize(path: exportPath)
+            share.smbUser = nil
+        }
         share.localLocks = share.usesLocalLocks ? true : nil
         share.normalizeNames = share.usesNameNormalization ? true : nil
         return share
     }
 
+    static func normalizeSMBUser(_ input: String?) throws -> String? {
+        let user = input?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard user.rangeOfCharacter(from: .controlCharacters) == nil, !user.contains(":") else {
+            throw ShareError.invalidSMBUser
+        }
+        return user.isEmpty ? nil : user
+    }
+
     func connectionMatches(_ other: Share) -> Bool {
-        endpoints == other.endpoints && readOnly == other.readOnly && version == other.version &&
+        connectionProtocol == other.connectionProtocol && endpoints == other.endpoints &&
+            readOnly == other.readOnly && version == other.version && smbUser == other.smbUser &&
             usesLocalLocks == other.usesLocalLocks && usesNameNormalization == other.usesNameNormalization
     }
 }
@@ -89,10 +127,17 @@ public struct Share: Identifiable, Codable, Equatable, Sendable {
 public struct Endpoint: Hashable, Sendable {
     public let host: String
     public let path: String
+    public let fileProtocol: ShareProtocol
 
-    public init(host: String, path: String) {
+    public init(host: String, path: String, fileProtocol: ShareProtocol = .nfs) {
         self.host = host
         self.path = path
+        self.fileProtocol = fileProtocol
+    }
+
+    func matches(_ other: Endpoint) -> Bool {
+        guard fileProtocol == other.fileProtocol, host == other.host else { return false }
+        return fileProtocol == .smb ? path.lowercased() == other.path.lowercased() : path == other.path
     }
 
     static func normalize(host input: String) throws -> String {
@@ -125,20 +170,40 @@ public struct Endpoint: Hashable, Sendable {
         return "/" + components.joined(separator: "/")
     }
 
-    func url(version: NFSVersion, localLocks: Bool = false, normalizeNames: Bool = false) throws -> URL {
+    static func normalizeSMBShare(_ input: String) throws -> String {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\\"),
+              name.rangeOfCharacter(from: .controlCharacters) == nil else { throw ShareError.invalidSMBShare }
+        return name
+    }
+
+    func url(version: NFSVersion, localLocks: Bool = false, normalizeNames: Bool = false,
+             smbUser: String? = nil) throws -> URL {
         var components = URLComponents()
-        components.scheme = "nfs"
+        components.scheme = fileProtocol.rawValue
         components.host = host.contains(":") ? "[\(host)]" : host
-        components.path = path
-        var options = "vers:\(version.mountOption)"
-        if version == .v3 && localLocks { options += ",locallocks" }
-        if normalizeNames { options += ",nfc" }
-        components.percentEncodedQuery = "options=\(options)"
+        if fileProtocol == .smb {
+            components.path = path.isEmpty ? "" : "/" + path
+            components.user = smbUser
+        } else {
+            components.path = path
+            var options = "vers:\(version.mountOption)"
+            if version == .v3 && localLocks { options += ",locallocks" }
+            if normalizeNames { options += ",nfc" }
+            components.percentEncodedQuery = "options=\(options)"
+        }
         guard let url = components.url else { throw ShareError.invalidHost(host) }
         return url
     }
 
-    init?(mountedFrom source: String) {
+    init?(mountedFrom source: String, fileProtocol: ShareProtocol = .nfs) {
+        if fileProtocol == .smb {
+            guard let parts = Self.smbMountURL(source), let rawHost = parts.host,
+                  let host = try? Self.normalize(host: rawHost), parts.path.hasPrefix("/"),
+                  let share = try? Self.normalizeSMBShare(String(parts.path.dropFirst())) else { return nil }
+            self.init(host: host, path: share, fileProtocol: .smb)
+            return
+        }
         let host: String
         let path: String
         if source.hasPrefix("nfs://"), let parts = URLComponents(string: source), let name = parts.host {
@@ -155,10 +220,18 @@ public struct Endpoint: Hashable, Sendable {
         }
         self.init(host: host, path: path)
     }
+
+    static func smbMountURL(_ source: String) -> URLComponents? {
+        if source.hasPrefix("//") { return URLComponents(string: "smb:" + source) }
+        guard source.hasPrefix("smb://") else { return nil }
+        return URLComponents(string: source)
+    }
 }
 
 enum ShareError: LocalizedError, Equatable {
-    case missingName, invalidHost(String), identicalHosts, invalidPath, duplicate, connected, busy, unknownMountState
+    case missingName, invalidHost(String), identicalHosts, invalidPath, invalidSMBShare, invalidSMBUser
+    case smbShareRequired
+    case duplicate, connected, busy, unknownMountState
 
     var errorDescription: String? {
         switch self {
@@ -166,7 +239,10 @@ enum ShareError: LocalizedError, Equatable {
         case .invalidHost(let value): "Enter a hostname or IP address. Invalid server: \(value)"
         case .identicalHosts: "The backup address must differ from the primary address."
         case .invalidPath: "Enter an absolute NFS export path, such as /exports/files."
-        case .duplicate: "An existing share uses this server and export path."
+        case .invalidSMBShare: "Enter the SMB share name without a server address or folder path."
+        case .invalidSMBUser: "Enter only the SMB account name. macOS will ask for the password."
+        case .smbShareRequired: "Enter a share name or use Browse & Mount to choose one from the server."
+        case .duplicate: "An existing share uses this protocol, server and share path."
         case .connected: "Disconnect this share before changing its connection settings or removing it."
         case .busy: "Wait for the share operation to finish."
         case .unknownMountState: "Could not read the current mount state. Try again after macOS reports its volumes."

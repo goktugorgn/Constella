@@ -5,8 +5,8 @@
 #include <errno.h>
 #include <sys/mount.h>
 
-void ConstellaMountNFS(CFURLRef url, CFURLRef mountPoint, bool readOnly, bool manualRequest,
-                      void (^lateCompletion)(void),
+void ConstellaMountShare(CFURLRef url, CFURLRef mountPoint, bool readOnly, bool manualRequest,
+                      bool allowAuthenticationUI, bool forceAuthenticationUI, void (^lateCompletion)(void),
                       void (^completion)(int, CFArrayRef)) {
     CFRetain(url);
     if (mountPoint != NULL) {
@@ -18,12 +18,17 @@ void ConstellaMountNFS(CFURLRef url, CFURLRef mountPoint, bool readOnly, bool ma
             NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
         CFMutableDictionaryRef mountOptions = CFDictionaryCreateMutable(
             NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-        CFDictionarySetValue(openOptions, kNAUIOptionKey, kNAUIOptionNoUI);
-        CFDictionarySetValue(mountOptions, kNAUIOptionKey, kNAUIOptionNoUI);
+        CFStringRef uiOption = allowAuthenticationUI ? kNAUIOptionAllowUI : kNAUIOptionNoUI;
+        CFDictionarySetValue(openOptions, kNAUIOptionKey,
+                             forceAuthenticationUI ? kNAUIOptionForceUI : uiOption);
+        CFDictionarySetValue(mountOptions, kNAUIOptionKey, uiOption);
         CFDictionarySetValue(mountOptions, kNetFSSoftMountKey, kCFBooleanFalse);
         int flags = MNT_NOSUID | MNT_NODEV | (readOnly ? MNT_RDONLY : 0);
         if (mountPoint != NULL) {
             CFDictionarySetValue(mountOptions, kNetFSMountAtMountDirKey, kCFBooleanTrue);
+            if (allowAuthenticationUI) {
+                CFDictionarySetValue(openOptions, kNetFSForceNewSessionKey, kCFBooleanTrue);
+            }
             flags |= MNT_DONTBROWSE;
         }
         CFNumberRef mountFlags = CFNumberCreate(NULL, kCFNumberIntType, &flags);
@@ -55,7 +60,7 @@ void ConstellaMountNFS(CFURLRef url, CFURLRef mountPoint, bool readOnly, bool ma
             finished = true;
             completion(status, NULL);
         } else {
-            int timeout = manualRequest ? 30 : 15;
+            int timeout = allowAuthenticationUI ? 90 : (manualRequest ? 30 : 15);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, timeout * NSEC_PER_SEC), queue, ^{
                 if (!finished) {
                     finished = true;

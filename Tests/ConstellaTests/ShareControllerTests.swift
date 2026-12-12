@@ -5,6 +5,160 @@ import Testing
 
 @MainActor
 struct ShareControllerTests {
+    @Test func automaticSMBConnectionUsesThePreferredAccountWithoutInteractiveSignIn() async throws {
+        let share = Share(name: "Data", host: "nas", exportPath: "Media", autoConnect: true,
+                          fileProtocol: .smb, smbUser: "tester")
+        let (controller, system, _) = fixture(share)
+
+        controller.refresh()
+        try await waitUntil { controller.statuses[share.id] == .mounted("/Volumes/nas") }
+
+        let attempt = try #require(system.attempts.first)
+        #expect(attempt.smbUser == "tester")
+        #expect(attempt.endpoint.fileProtocol == .smb)
+        #expect(!attempt.interactive)
+        #expect(system.attempts.count == 1 && system.testAttempts.isEmpty)
+    }
+
+    @Test func duplicateSMBSharesAreRejectedAcrossBackupAndCaseVariants() throws {
+        let share = Share(name: "Existing", host: "primary", backupHost: "backup", exportPath: "Media",
+                          fileProtocol: .smb)
+        let (controller, _, store) = fixture(share)
+        let duplicate = Share(name: "Duplicate", host: " BACKUP. ", exportPath: "MEDIA",
+                              fileProtocol: .smb, smbUser: "another-account")
+
+        #expect(throws: ShareError.duplicate) { try controller.save(duplicate) }
+        #expect(store.value.shares == [share])
+    }
+
+    @Test func explicitSMBSignInIsReadOnlyAndDoesNotTryTheBackup() async throws {
+        let share = Share(name: "Data", host: "nas", backupHost: "backup", exportPath: "Media",
+                          fileProtocol: .smb, smbUser: "tester")
+        let (controller, system, store) = fixture(share)
+        system.failures["nas"] = .system(EHOSTUNREACH)
+
+        let result = try await controller.testConnection(share, forceSMBSignIn: true)
+        #expect(result.error != nil && result.endpoint.host == "nas")
+        let attempt = try #require(system.testAttempts.first)
+        #expect(attempt.smbUser == "tester" && attempt.readOnly)
+        #expect(system.forcedSMBSignIns == [true])
+        #expect(system.volumes.isEmpty && system.unmounts.isEmpty)
+        #expect(store.value.shares == [share])
+
+        _ = try await controller.testConnection(share)
+        #expect(system.testAttempts.map(\.endpoint.host) == ["nas", "nas", "backup"])
+        #expect(system.forcedSMBSignIns == [true, false, false])
+    }
+    @Test func browseUsesServerOnlyAndImportsOnlyTheSelectedSMBVolumes() async throws {
+        let draft = Share(host: " NAS.local. ", readOnly: true, fileProtocol: .smb, smbUser: " tester ")
+        let (controller, system, store) = fixture()
+        system.volumes = [
+            .init(path: "/Volumes/Resimler", source: "//tester@nas.local/Resimler", fileProtocol: .smb,
+                  isReadOnly: true),
+            .init(path: "/Volumes/D-1", source: "//tester@nas.local/D", fileProtocol: .smb, isReadOnly: true),
+            .init(path: "/Volumes/Existing", source: "//tester@nas.local/Existing", fileProtocol: .smb,
+                  isReadOnly: true),
+            .init(path: "/Volumes/Export", source: "nas.local:/Export")
+        ]
+        system.browsePaths = ["/Volumes/D-1", "/Volumes/Resimler", "/Volumes/Export"]
+        let selected = try await controller.browseSMBShares(draft)
+
+        #expect(selected.map(\.path) == ["D", "Resimler"])
+        let attempt = try #require(system.attempts.first)
+        #expect(attempt.endpoint == Endpoint(host: "nas.local", path: "", fileProtocol: .smb))
+        #expect(attempt.interactive && attempt.readOnly && attempt.smbUser == "tester")
+        #expect(store.value.shares.isEmpty && system.unmounts.isEmpty)
+        var saved = draft
+        saved.name = "Data"
+        saved.host = selected[0].host
+        saved.exportPath = selected[0].path
+        try controller.save(saved)
+        #expect(controller.volumePath(for: saved.id) == "/Volumes/D-1")
+    }
+
+    @Test func cancellingThePickerLeavesTheDraftUnregistered() async throws {
+        let draft = Share(host: "nas", fileProtocol: .smb)
+        let (controller, system, store) = fixture()
+        system.failures["nas"] = .system(-128)
+        #expect(try await controller.browseSMBShares(draft).isEmpty)
+        #expect(try await controller.browseSMBShares(draft).isEmpty)
+        #expect(system.attempts.count == 2 && store.value.shares.isEmpty)
+        await #expect(throws: ShareError.smbShareRequired) { try await controller.testConnection(draft) }
+        #expect(system.testAttempts.isEmpty)
+    }
+
+    @Test func pickerSerializesSMBOperationsOnItsServer() async throws {
+        let share = Share(name: "SMB", host: "nas", exportPath: "Media", fileProtocol: .smb)
+        let (controller, system, _) = fixture(share)
+        system.delayedHosts = ["nas"]
+        let browse = Task { try await controller.browseSMBShares(share) }
+        try await waitUntil { system.pending["nas"] != nil }
+        #expect(!controller.canConnect(share.id))
+        await controller.connect(share.id)
+        #expect(system.attempts.count == 1)
+        await #expect(throws: ShareError.busy) { try await controller.testConnection(share) }
+        system.failures["nas"] = .system(ECANCELED)
+        system.pending.removeValue(forKey: "nas")?.resume()
+        #expect(try await browse.value.isEmpty)
+        #expect(controller.canConnect(share.id))
+    }
+    @Test func smbAndNfsCoexistAndUseTheirOwnMountedVolumes() async throws {
+        let nfs = Share(name: "NFS", host: "nas", exportPath: "/Media", version: .v3)
+        let smb = Share(name: "SMB", host: "nas", exportPath: "Media", readOnly: true,
+                        fileProtocol: .smb, smbUser: "tester")
+        let (controller, system, _) = fixture(nfs)
+        try controller.save(smb)
+        let wrongAccount = MountedShare(path: "/Volumes/other", source: "//other@nas/MEDIA",
+                                        fileProtocol: .smb, isReadOnly: true)
+        let writable = MountedShare(path: "/Volumes/writable", source: "//tester@nas/MEDIA", fileProtocol: .smb)
+        system.volumes = [.init(path: "/Volumes/nfs", source: "nas:/Media"), wrongAccount, writable]
+        controller.refresh()
+        #expect(controller.volumePath(for: nfs.id) == "/Volumes/nfs")
+        #expect(controller.volumePath(for: smb.id) == nil)
+
+        let smbPath = await controller.connectForFinder(smb.id)
+        #expect(smbPath == "/Volumes/nas")
+        #expect(system.attempts.first?.endpoint.fileProtocol == .smb)
+        #expect(system.attempts.first?.interactive == true)
+        #expect(system.attempts.first?.smbUser == "tester")
+        let mounted = try #require(system.volumes.first { $0.path == smbPath })
+        system.mountReport[mounted] = .init(isUnresponsive: false, version: "3.1.1")
+        controller.refresh()
+        try await waitUntil { controller.protocolLabel(for: smb) == "SMB 3.1.1" }
+        #expect(controller.protocolLabel(for: nfs) == "NFS 3")
+
+        controller.volumeWillUnmount(at: mounted.path)
+        system.volumes.removeAll { $0 == mounted }
+        controller.volumeDidUnmount(at: mounted.path)
+        #expect(controller.statuses[smb.id] == .paused)
+        #expect(controller.volumePath(for: nfs.id) == "/Volumes/nfs")
+    }
+
+    @Test func smbAuthenticationErrorsDoNotTryTheBackup() async throws {
+        let share = Share(name: "Media", host: "primary", backupHost: "backup", exportPath: "Media",
+                          fileProtocol: .smb, smbUser: "tester")
+        let (controller, system, _) = fixture(share)
+        system.failures["primary"] = .system(EAUTH)
+        let test = try await controller.testConnection(share)
+        #expect(test.error?.contains("SMB access denied") == true)
+        #expect(system.testAttempts.map(\.endpoint.host) == ["primary"])
+        #expect(system.testAttempts.first?.smbUser == "tester")
+        await controller.connect(share.id)
+        #expect(system.attempts.map(\.endpoint.host) == ["primary"])
+        #expect(controller.lastError(for: share.id)?.contains("SMB access denied") == true)
+    }
+
+    @Test(arguments: [true, false])
+    func smbTimeoutUsesTheBackupOnlyWhenPrimaryIsUnreachable(_ reachable: Bool) async {
+        let share = Share(name: "Media", host: "primary", backupHost: "backup", exportPath: "Media",
+                          fileProtocol: .smb)
+        let (controller, system, _) = fixture(share)
+        system.failures["primary"] = .system(ETIMEDOUT)
+        if !reachable { system.unreachableHosts.insert("primary") }
+        await controller.connect(share.id)
+        #expect(system.attempts.map(\.endpoint.host) == (reachable ? ["primary"] : ["primary", "backup"]))
+    }
+
     @Test func doesNotGuessTheVersionWhenMacOSOmitsItsMountReport() async throws {
         let (controller, system, _) = fixture()
         let result = try await controller.testConnection(makeShare())
@@ -160,14 +314,14 @@ struct ShareControllerTests {
         let (controller, system, _) = fixture(share, now: { clock.date })
         let volume = MountedShare(path: "/Volumes/backup", source: "192.0.2.1:/export")
         system.mountSources["backup"] = volume.source
-        system.mountReport[volume] = NFSMountInfo(isUnresponsive: false, version: "3")
+        system.mountReport[volume] = NetworkMountInfo(isUnresponsive: false, version: "3")
         system.failures["primary"] = .system(ENETUNREACH)
         let path = await controller.connectForFinder(share.id)
         #expect(system.attempts.map(\.endpoint.host) == ["primary", "backup"])
         #expect(path == volume.path)
         #expect(controller.lastConnectionAttempt(for: share.id)?.finishedAt == clock.date)
         #expect(controller.lastConnectionAttempt(for: share.id)?.error == nil)
-        try await waitUntil { controller.connectionDetails(for: share.id)?.nfsVersion == "3" }
+        try await waitUntil { controller.connectionDetails(for: share.id)?.negotiatedVersion == "3" }
         let details = try #require(controller.connectionDetails(for: share.id))
         #expect(details.server == "192.0.2.1")
         #expect(details.addressRole == .backup)
@@ -349,7 +503,7 @@ struct ShareControllerTests {
         let (controller, system, _) = fixture(share)
         await controller.connect(share.id)
         let volume = try #require(system.volumes.first)
-        system.mountReport[volume] = NFSMountInfo(isUnresponsive: true, version: "3")
+        system.mountReport[volume] = NetworkMountInfo(isUnresponsive: true, version: "3")
         controller.refresh()
         try await waitUntil { controller.statuses[share.id] == .unreachable("/Volumes/primary") }
         #expect(system.unreachableHosts.isEmpty)
@@ -396,13 +550,13 @@ struct ShareControllerTests {
         #expect(controller.connectionDetails(for: share.id) == nil)
         await controller.connect(share.id)
         #expect(system.volumes == [volume])
-        system.completeMountReport([volume: NFSMountInfo(isUnresponsive: true, version: "3")])
+        system.completeMountReport([volume: NetworkMountInfo(isUnresponsive: true, version: "3")])
 
         try await waitUntil { system.pendingMountReport != nil }
         #expect(controller.statuses[share.id] == .mounted(volume.path))
-        #expect(controller.connectionDetails(for: share.id)?.nfsVersion == nil)
-        system.completeMountReport([volume: NFSMountInfo(isUnresponsive: false, version: "4.0")])
-        try await waitUntil { controller.connectionDetails(for: share.id)?.nfsVersion == "4.0" }
+        #expect(controller.connectionDetails(for: share.id)?.negotiatedVersion == nil)
+        system.completeMountReport([volume: NetworkMountInfo(isUnresponsive: false, version: "4.0")])
+        try await waitUntil { controller.connectionDetails(for: share.id)?.negotiatedVersion == "4.0" }
     }
 
     @Test func lastConnectionAttemptIsScopedToTheSessionAndConnectionSettings() async throws {
@@ -611,19 +765,22 @@ private final class SystemDouble: MountSystem {
         let interactive: Bool
         let localLocks: Bool
         let normalizeNames: Bool
+        let smbUser: String?
     }
 
     var volumes: [MountedShare] = []
     var attempts: [Attempt] = []
     var testAttempts: [Attempt] = []
-    var testInfo: NFSMountInfo?
+    var forcedSMBSignIns: [Bool] = []
+    var testInfo: NetworkMountInfo?
+    var browsePaths: [String] = []
     var unmounts: [MountedShare] = []
     var unmountForces: [Bool] = []
     var failures: [String: MountError] = [:]
     var unreachableHosts: Set<String> = []
-    var mountReport: [MountedShare: NFSMountInfo] = [:]
+    var mountReport: [MountedShare: NetworkMountInfo] = [:]
     var delayMountReport = false
-    var pendingMountReport: CheckedContinuation<[MountedShare: NFSMountInfo]?, Never>?
+    var pendingMountReport: CheckedContinuation<[MountedShare: NetworkMountInfo]?, Never>?
     var mountSources: [String: String] = [:]
     var missingMountHosts: Set<String> = []
     var delayedHosts: Set<String> = []
@@ -631,31 +788,36 @@ private final class SystemDouble: MountSystem {
     var unmountFailure: MountError?
 
     func mountedShares() -> [MountedShare] { volumes }
-    func mountInfo() async -> [MountedShare: NFSMountInfo]? {
+    func mountInfo(for volumes: [MountedShare]) async -> [MountedShare: NetworkMountInfo]? {
         if delayMountReport {
             return await withCheckedContinuation { pendingMountReport = $0 }
         }
         return mountReport
     }
 
-    func completeMountReport(_ report: [MountedShare: NFSMountInfo]?) {
+    func completeMountReport(_ report: [MountedShare: NetworkMountInfo]?) {
         let pending = pendingMountReport
         pendingMountReport = nil
         pending?.resume(returning: report)
     }
 
     func mount(_ endpoint: Endpoint, version: NFSVersion, readOnly: Bool, interactive: Bool,
-               localLocks: Bool, normalizeNames: Bool) async throws -> [String] {
+               localLocks: Bool, normalizeNames: Bool, smbUser: String?) async throws -> [String] {
         attempts.append(.init(endpoint: endpoint, version: version, readOnly: readOnly,
-                              interactive: interactive, localLocks: localLocks, normalizeNames: normalizeNames))
+                              interactive: interactive, localLocks: localLocks, normalizeNames: normalizeNames, smbUser: smbUser))
         if delayedHosts.contains(endpoint.host) {
             await withCheckedContinuation { pending[endpoint.host] = $0 }
         }
         if let failure = failures[endpoint.host] { throw failure }
+        if endpoint.fileProtocol == .smb && endpoint.path.isEmpty { return browsePaths }
         let path = "/Volumes/\(endpoint.host)"
         if missingMountHosts.contains(endpoint.host) { return [path] }
-        let source = mountSources[endpoint.host] ?? "\(endpoint.host):\(endpoint.path)"
-        volumes.append(.init(path: path, source: source))
+        let defaultSource = endpoint.fileProtocol == .smb
+            ? "//\(smbUser ?? "tester")@\(endpoint.host)/\(endpoint.path)"
+            : "\(endpoint.host):\(endpoint.path)"
+        let source = mountSources[endpoint.host] ?? defaultSource
+        volumes.append(.init(path: path, source: source, fileProtocol: endpoint.fileProtocol,
+                             isReadOnly: endpoint.fileProtocol == .smb && readOnly))
         return [path]
     }
 
@@ -667,9 +829,10 @@ private final class SystemDouble: MountSystem {
     }
 
     func testMount(_ endpoint: Endpoint, version: NFSVersion, localLocks: Bool,
-                   normalizeNames: Bool) async throws -> NFSMountInfo? {
+                   normalizeNames: Bool, smbUser: String?, forceSMBSignIn: Bool) async throws -> NetworkMountInfo? {
+        forcedSMBSignIns.append(forceSMBSignIn)
         testAttempts.append(.init(endpoint: endpoint, version: version, readOnly: true,
-                                  interactive: false, localLocks: localLocks, normalizeNames: normalizeNames))
+                                  interactive: false, localLocks: localLocks, normalizeNames: normalizeNames, smbUser: smbUser))
         if delayedHosts.contains(endpoint.host) {
             await withCheckedContinuation { pending[endpoint.host] = $0 }
         }
