@@ -19,9 +19,9 @@
 
 ## İndir
 
-[Constella 1.0 · Apple Silicon ve Intel](https://github.com/goktugorgn/Constella/releases/tag/v1.0)
+[Constella 1.1’i indir · Apple Silicon ve Intel](https://github.com/goktugorgn/Constella/releases/download/v1.1/Constella.app.zip) · [Sürüm notları](https://github.com/goktugorgn/Constella/releases/tag/v1.1)
 
-Yayımlanan 1.0 paketi NFS destekler. Paket ad hoc imzalıdır ve macOS ilk açılışı engelleyebilir. **SMB desteği 1.1 kaynak kodunda** bulunur. Denemek için aşağıdaki adımlarla `main` dalını derleyin.
+Constella 1.1, macOS 14 ve üzerinde NFS ve SMB paylaşımlarını destekler. ZIP’i açıp `Constella.app` paketini **Uygulamalar** klasörüne taşıyabilirsiniz. Paket ad hoc imzalıdır ve macOS ilk açılışı engelleyebilir.
 
 ## Kaynak koddan derleme
 
